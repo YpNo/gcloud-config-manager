@@ -106,18 +106,18 @@ def render_shell_init(shell: ShellKind, gcm_bin: str = "gcm") -> str:
     shell_flag = shell.value
     return (
         f"unalias gsw gauth 2>/dev/null || true\n\n"
-        f"gsw() {{\n"
+        f"function gsw {{\n"
         f"  local out\n"
         f'  out="$(command {quoted_bin} env --shell {shell_flag} "$@")" || return $?\n'
         f'  eval "$out"\n'
         f"}}\n\n"
-        f"gauth() {{\n"
+        f"function gauth {{\n"
         f'  command {quoted_bin} auth "$@" || return $?\n'
         f'  if [ "$#" -ge 1 ] && [ "${{1#-}}" = "$1" ]; then\n'
         f'    gsw "$1"\n'
         f"  fi\n"
         f"}}\n\n"
-        f"gcm_prompt_info() {{\n"
+        f"function gcm_prompt_info {{\n"
         f'  if [ -n "${{GCM_PROFILE:-}}" ]; then\n'
         f'    printf "[gcm:%s]" "$GCM_PROFILE"\n'
         f"  fi\n"

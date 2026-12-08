@@ -102,7 +102,7 @@ def test_cli_shell_init_outputs_functions(capsys: pytest.CaptureFixture[str]) ->
     rc = main(["shell-init", "zsh", "--bin", "/usr/local/bin/gcm"])
     assert rc == 0
     out = capsys.readouterr().out
-    assert "gsw()" in out
+    assert "function gsw {" in out
     assert "/usr/local/bin/gcm" in out
 
 
