@@ -1,0 +1,105 @@
+"""Tests for shell environment generation, fish/POSIX escaping, and fail-closed ADC."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from gcloud_config_manager.errors import ValidationError
+from gcloud_config_manager.models import AuthMode, Profile, ShellKind
+from gcloud_config_manager.shell import (
+    quote_fish,
+    quote_posix,
+    render_env,
+    render_shell_init,
+)
+
+
+def _s3ns_profile() -> Profile:
+    return Profile(
+        name="thp",
+        gcloud_config="s3ns-thp",
+        universe_domain="s3nsapis.fr",
+        project_prefix="s3ns",
+        auth_mode=AuthMode.WIF,
+        project="s3ns:thp-admin-tools",
+        quota_project="s3ns:thp-admin-tools",
+        billing_project="s3ns:thp-admin-tools",
+        user_project_override=True,
+    )
+
+
+def _gcp_profile() -> Profile:
+    return Profile(
+        name="io",
+        gcloud_config="s3ns-io",
+        universe_domain="googleapis.com",
+        project_prefix="",
+        auth_mode=AuthMode.CLASSIC,
+        project="mlopez-sbx-01",
+    )
+
+
+def test_render_env_s3ns_posix_and_fail_closed_warning(tmp_path: Path) -> None:
+    adc_file = tmp_path / "adc-profiles" / "thp" / "application_default_credentials.json"
+    script, warnings = render_env(_s3ns_profile(), adc_file, ShellKind.ZSH)
+
+    assert "export CLOUDSDK_ACTIVE_CONFIG_NAME=s3ns-thp" in script
+    assert f"export GOOGLE_APPLICATION_CREDENTIALS={quote_posix(str(adc_file))}" in script
+    assert "export GOOGLE_CLOUD_UNIVERSE_DOMAIN=s3nsapis.fr" in script
+    assert "unset CLOUDSDK_CORE_UNIVERSE_DOMAIN" in script
+    assert "export GOOGLE_BILLING_PROJECT=s3ns:thp-admin-tools" in script
+    assert "export USER_PROJECT_OVERRIDE=true" in script
+    assert "export GCM_PROFILE=thp" in script
+    assert len(warnings) == 1
+    assert "gauth thp" in warnings[0]
+
+
+def test_render_env_public_gcp_unsets_universe_and_billing(tmp_path: Path) -> None:
+    adc_file = tmp_path / "application_default_credentials.json"
+    adc_file.write_text("{}", encoding="utf-8")
+
+    script, warnings = render_env(_gcp_profile(), adc_file, ShellKind.BASH)
+    assert warnings == []
+    assert "unset GOOGLE_CLOUD_UNIVERSE_DOMAIN" in script
+    assert "unset CLOUDSDK_CORE_UNIVERSE_DOMAIN" in script
+    assert "unset GOOGLE_BILLING_PROJECT" in script
+    assert "unset USER_PROJECT_OVERRIDE" in script
+    assert f"export GOOGLE_APPLICATION_CREDENTIALS={quote_posix(str(adc_file))}" in script
+
+
+def test_render_env_fish_syntax(tmp_path: Path) -> None:
+    adc_file = tmp_path / "my dir" / "application_default_credentials.json"
+    adc_file.parent.mkdir()
+    adc_file.write_text("{}", encoding="utf-8")
+
+    script, _ = render_env(_s3ns_profile(), adc_file, ShellKind.FISH)
+    assert "set -gx CLOUDSDK_ACTIVE_CONFIG_NAME 's3ns-thp'" in script
+    assert "set -e CLOUDSDK_CORE_UNIVERSE_DOMAIN" in script
+    assert "export " not in script
+
+
+def test_quote_fish_escapes_backslashes_and_single_quotes_hostile() -> None:
+    payload = r"a\' ; id ; echo '"
+    escaped = quote_fish(payload)
+    assert escaped == r"'a\\\' ; id ; echo \''"
+
+
+@pytest.mark.parametrize("bad", ["a\nb", "a\x00b", "a\rb"])
+def test_quote_rejects_control_chars_hostile(bad: str) -> None:
+    with pytest.raises(ValidationError):
+        quote_posix(bad)
+    with pytest.raises(ValidationError):
+        quote_fish(bad)
+
+
+def test_render_shell_init_all_shells() -> None:
+    zsh_init = render_shell_init(ShellKind.ZSH)
+    assert "gsw()" in zsh_init
+    assert "gauth()" in zsh_init
+    assert "gcm_prompt_info()" in zsh_init
+
+    fish_init = render_shell_init(ShellKind.FISH)
+    assert "function gsw" in fish_init
+    assert "| source" in fish_init
