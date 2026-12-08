@@ -83,6 +83,7 @@ class CreateRequest:
     authenticate_now: bool | None = None
     impersonate_service_account: str | None = None
     kubeconfig_isolated: bool | None = None
+    registries: tuple[str, ...] | None = None
 
 
 @dataclass(slots=True)
@@ -366,6 +367,7 @@ def create_profile(
                 else None
             ),
             kubeconfig_isolated=bool(opts["kubeconfig_isolated"]),
+            registries=req.registries or (),
         )
     )
     adapter.ensure_named_config(profile)
@@ -508,6 +510,8 @@ class UpdateRequest:
     kubeconfig_isolated: bool | None = None
     wif_login_config: str | None = None
     account: str | None = None
+    registries: tuple[str, ...] | None = None
+    clear_registries: bool = False
 
 
 def _opt_update_str(new_val: str | None, current_val: str | None) -> str | None:
@@ -523,7 +527,14 @@ def update_profile(
     request: UpdateRequest,
 ) -> Profile:
     """Update profile fields in ``profiles.toml`` and sync to ``gcloud`` config."""
+    if request.clear_registries and request.registries is not None:
+        raise ValidationError("Cannot combine --registry and --clear-registries")
     current = store.get(name)
+    new_registries: tuple[str, ...] = (
+        ()
+        if request.clear_registries
+        else (request.registries if request.registries is not None else current.registries)
+    )
     updated = validate_profile(
         Profile(
             name=current.name,
@@ -551,6 +562,7 @@ def update_profile(
                 if request.kubeconfig_isolated is not None
                 else current.kubeconfig_isolated
             ),
+            registries=new_registries,
         )
     )
     adapter.ensure_named_config(updated)
@@ -565,11 +577,16 @@ def remove_profile(
     *,
     delete_gcloud_config: bool = False,
 ) -> Profile:
-    """Delete ``name`` from ``profiles.toml`` and its isolated ADC directory."""
+    """Delete ``name`` from ``profiles.toml``, its isolated ADC dir, and registry auth file."""
     adc_dir = store.adc_dir_for(name)
+    reg_auth = store.registry_auth_file_for(name)
+    if reg_auth.is_symlink():
+        raise ValidationError(f"Refusing to remove symlinked registry auth file: {reg_auth}")
     removed = store.delete(name)
     if adc_dir.exists() and not adc_dir.is_symlink():
         shutil.rmtree(adc_dir)
+    if reg_auth.is_file() and not reg_auth.is_symlink():
+        reg_auth.unlink()
     if delete_gcloud_config:
         adapter.delete_named_config(removed.gcloud_config)
     return removed

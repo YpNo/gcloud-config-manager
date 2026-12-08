@@ -71,6 +71,7 @@ def _seed_two(tmp_path: Path) -> ProfileStore:
 def test_render_completion_all_shells(shell: ShellKind) -> None:
     out = render_completion(shell)
     assert "exec" in out
+    assert "docker-auth" in out
     assert "completion" in out
     assert "gsw" in out
 

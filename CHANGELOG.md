@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+### Added
+- Multi-universe Artifact Registry authentication (`gcm docker-auth <profile>` and `gauth <profile> --docker`) supporting both **Podman** and **Docker** across Public GCP (`pkg.dev`), S3NS (`s3nsregistry.fr`), S3NS Qualification (`qs3nsregistry.fr`, with `s3nsregistry.fr` override), GCD Berlin (`pkg-berlin-build0.goog`), and custom universes.
+- Per-profile isolated Podman `REGISTRY_AUTH_FILE` (`~/.config/gcloud/registry-auth/<profile>.json`, `0600`) exported by `gsw` and `gcm exec` when present (and explicitly `unset` otherwise), preventing cross-org collisions when multiple profiles share the same sovereign registry host; `--global` opt-in writes to global `~/.config/containers/auth.json`.
+- Automatic `artifacts/allow_unrecognized_registry = true` configuration on sovereign universes for `gcloud auth configure-docker`.
+- Repeatable `--registry <host>` on `gcm create` and `gcm set`, `--clear-registries` on `gcm set`, registry display in `gcm show`, `docker-auth` shell completion, and automatic `registry-auth/<profile>.json` cleanup (refusing symlinks) in `gcm remove`.
+- `gcm doctor` security checks for `REGISTRY_AUTH_FILE` split-brain, `0600` permissions, and symlinked credential files (`SYMLINK_CREDENTIAL`).
+
 ## [0.2.1] - 2026-12-08
 
 ### Fixed

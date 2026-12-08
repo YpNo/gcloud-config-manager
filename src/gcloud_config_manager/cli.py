@@ -17,11 +17,12 @@ from gcloud_config_manager.diagnostics import (
     prompt_status,
     run_doctor,
 )
-from gcloud_config_manager.errors import GcmError, ValidationError, WifConfigError
+from gcloud_config_manager.errors import AuthError, GcmError, ValidationError, WifConfigError
 from gcloud_config_manager.exec_runner import exec_in_profile
 from gcloud_config_manager.gcloud import GcloudAdapter
-from gcloud_config_manager.models import AuthMode, Profile, ShellKind
+from gcloud_config_manager.models import AuthMode, ContainerEngine, Profile, ShellKind
 from gcloud_config_manager.ports import Prompter
+from gcloud_config_manager.registry import RegistryAuthResult, authenticate_registry
 from gcloud_config_manager.shell import render_env, render_shell_init
 from gcloud_config_manager.store import ProfileStore
 from gcloud_config_manager.universes import UNIVERSE_PRESETS
@@ -53,6 +54,7 @@ _CREATE_FLAG_ATTRS = (
     "authenticate_now",
     "impersonate_service_account",
     "kubeconfig_isolated",
+    "registries",
 )
 
 
@@ -86,6 +88,13 @@ def _add_create_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentP
         help="Isolate KUBECONFIG per profile",
     )
     p.add_argument(
+        "--registry",
+        dest="registries",
+        action="append",
+        default=None,
+        help="Artifact Registry hostname (repeatable)",
+    )
+    p.add_argument(
         "--auth",
         dest="authenticate_now",
         action=argparse.BooleanOptionalAction,
@@ -111,6 +120,18 @@ def _add_set_and_show_parsers(
     p_set.add_argument("--kubeconfig-isolated", action=argparse.BooleanOptionalAction, default=None)
     p_set.add_argument("--wif-login-config", default=None, help="WIF login-config path")
     p_set.add_argument("--account", default=None, help="Account identifier")
+    p_set.add_argument(
+        "--registry",
+        dest="registries",
+        action="append",
+        default=None,
+        help="Artifact Registry hostname (repeatable, replaces existing list)",
+    )
+    p_set.add_argument(
+        "--clear-registries",
+        action="store_true",
+        help="Clear explicit Artifact Registry hostnames",
+    )
 
     p_show = subparsers.add_parser("show", help="Show full details of a managed profile")
     p_show.add_argument("profile", help="Managed profile name")
@@ -136,6 +157,62 @@ def _add_ux_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
 
 
+def _add_auth_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p_auth = sub.add_parser("auth", help="Authenticate CLI and isolated ADC for a profile")
+    p_auth.add_argument("profile", help="Managed profile name")
+    p_auth.add_argument("--force", action="store_true", help="Force re-authentication")
+    p_auth.add_argument("--cli-only", action="store_true", help="Authenticate CLI only")
+    p_auth.add_argument("--adc-only", action="store_true", help="Authenticate ADC only")
+    p_auth.add_argument(
+        "--docker",
+        action="store_true",
+        help="Also authenticate Podman/Docker against Artifact Registry",
+    )
+    p_auth.add_argument(
+        "--engine",
+        choices=[e.value for e in ContainerEngine],
+        default=ContainerEngine.AUTO.value,
+        help="Container engine when --docker is passed (default: auto)",
+    )
+    p_auth.add_argument(
+        "--registry",
+        dest="registries",
+        action="append",
+        default=None,
+        help="Artifact Registry hostname override when --docker is passed",
+    )
+    p_auth.add_argument(
+        "--global",
+        dest="global_mode",
+        action="store_true",
+        help="Write Podman auth to global ~/.config/containers/auth.json when --docker is passed",
+    )
+
+    p_docker = sub.add_parser(
+        "docker-auth", help="Authenticate Podman and/or Docker against Artifact Registry"
+    )
+    p_docker.add_argument("profile", help="Managed profile name")
+    p_docker.add_argument(
+        "--engine",
+        choices=[e.value for e in ContainerEngine],
+        default=ContainerEngine.AUTO.value,
+        help="Container engine to authenticate (default: auto)",
+    )
+    p_docker.add_argument(
+        "--registry",
+        dest="registries",
+        action="append",
+        default=None,
+        help="Artifact Registry hostname override (repeatable)",
+    )
+    p_docker.add_argument(
+        "--global",
+        dest="global_mode",
+        action="store_true",
+        help="Write Podman auth to global ~/.config/containers/auth.json",
+    )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gcm",
@@ -153,12 +230,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--bin", default="gcm", help="Path to the gcm executable")
     p_init.add_argument("--auto-switch", action="store_true", help="Enable cwd .gcm-profile hook")
 
-    p_auth = sub.add_parser("auth", help="Authenticate CLI and isolated ADC for a profile")
-    p_auth.add_argument("profile", help="Managed profile name")
-    p_auth.add_argument("--force", action="store_true", help="Force re-authentication")
-    p_auth.add_argument("--cli-only", action="store_true", help="Authenticate CLI only")
-    p_auth.add_argument("--adc-only", action="store_true", help="Authenticate ADC only")
-
+    _add_auth_parsers(sub)
     _add_create_parser(sub)
     _add_set_and_show_parsers(sub)
 
@@ -200,13 +272,18 @@ def _build_create_request(args: argparse.Namespace) -> CreateRequest | None:
         authenticate_now=args.authenticate_now,
         impersonate_service_account=args.impersonate_service_account,
         kubeconfig_isolated=args.kubeconfig_isolated,
+        registries=tuple(args.registries) if args.registries is not None else None,
     )
 
 
 def _emit_profile_env(profile: Profile, store: ProfileStore, shell: ShellKind) -> None:
     kubeconfig = store.kubeconfig_file_for(profile.name) if profile.kubeconfig_isolated else None
     script, warnings = render_env(
-        profile, store.adc_file_for(profile.name), shell, kubeconfig_file=kubeconfig
+        profile,
+        store.adc_file_for(profile.name),
+        shell,
+        kubeconfig_file=kubeconfig,
+        registry_auth_file=store.registry_auth_file_for(profile.name),
     )
     sys.stdout.write(script)
     for warning in warnings:
@@ -232,7 +309,43 @@ def _handle_auto_switch(args: argparse.Namespace, store: ProfileStore) -> int:
     return 0
 
 
+def _print_registry_result(
+    profile: Profile,
+    result: RegistryAuthResult,
+    *,
+    show_gsw_hint: bool,
+) -> None:
+    engines = ", ".join(e.value for e in result.engines)
+    hosts = ", ".join(result.registries)
+    extra = f" (authfile={result.auth_file})" if result.auth_file is not None else ""
+    print(f"Registry auth [{engines}] for {profile.name!r}: {hosts}{extra}")
+    if (
+        show_gsw_hint
+        and result.auth_file is not None
+        and os.environ.get("REGISTRY_AUTH_FILE") != str(result.auth_file)
+    ):
+        print(f"Hint: run 'gsw {profile.name}' to export REGISTRY_AUTH_FILE in this shell.")
+
+
+def _handle_docker_auth(
+    args: argparse.Namespace, store: ProfileStore, adapter: GcloudAdapter
+) -> int:
+    profile = store.get(args.profile)
+    result = authenticate_registry(
+        store,
+        adapter.runner,
+        profile,
+        engine=ContainerEngine(args.engine),
+        registries=tuple(args.registries or ()),
+        global_mode=args.global_mode,
+    )
+    _print_registry_result(profile, result, show_gsw_hint=True)
+    return 0
+
+
 def _handle_auth(args: argparse.Namespace, store: ProfileStore, adapter: GcloudAdapter) -> int:
+    if args.adc_only and args.docker:
+        raise AuthError("Cannot combine --adc-only and --docker (CLI token required)")
     profile = store.get(args.profile)
     cli_did, adc_did = adapter.authenticate(
         profile, force=args.force, cli_only=args.cli_only, adc_only=args.adc_only
@@ -240,6 +353,16 @@ def _handle_auth(args: argparse.Namespace, store: ProfileStore, adapter: GcloudA
     cli_state = "authenticated" if cli_did else ("skipped" if args.adc_only else "cached/valid")
     adc_state = "authenticated" if adc_did else ("skipped" if args.cli_only else "cached/valid")
     print(f"Profile {profile.name!r}: CLI={cli_state}, ADC={adc_state}")
+    if args.docker:
+        result = authenticate_registry(
+            store,
+            adapter.runner,
+            profile,
+            engine=ContainerEngine(args.engine),
+            registries=tuple(args.registries or ()),
+            global_mode=args.global_mode,
+        )
+        _print_registry_result(profile, result, show_gsw_hint=False)
     return 0
 
 
@@ -282,6 +405,8 @@ def _dispatch(
             return 0
         case "auth":
             return _handle_auth(args, store, adapter)
+        case "docker-auth":
+            return _handle_docker_auth(args, store, adapter)
         case "create":
             req = _build_create_request(args)
             prof = create_profile(store, adapter, prompter, request=req)
@@ -302,6 +427,8 @@ def _dispatch(
                 kubeconfig_isolated=args.kubeconfig_isolated,
                 wif_login_config=args.wif_login_config,
                 account=args.account,
+                registries=tuple(args.registries) if args.registries is not None else None,
+                clear_registries=args.clear_registries,
             )
             prof = update_profile(store, adapter, args.profile, upd)
             print(

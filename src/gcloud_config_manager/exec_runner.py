@@ -42,6 +42,9 @@ def exec_in_profile(
         extra["CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT"] = profile.impersonate_service_account
     if profile.kubeconfig_isolated:
         extra["KUBECONFIG"] = str(store.kubeconfig_file_for(profile.name))
+    reg_file = store.registry_auth_file_for(profile.name)
+    if reg_file.is_file() and not reg_file.is_symlink():
+        extra["REGISTRY_AUTH_FILE"] = str(reg_file)
 
     env = scrubbed_gcloud_env(base_env=base_env, extra=extra)
     res = runner.run(argv, env=env, timeout=None, capture_output=False)

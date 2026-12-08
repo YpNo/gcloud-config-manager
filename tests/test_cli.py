@@ -38,7 +38,14 @@ class _FakeRunner:
         if self.fail_cmd and self.fail_cmd in joined:
             return CommandResult(returncode=1, stderr="simulated failure")
         if "print-access-token" in cmd:
-            return CommandResult(returncode=0 if self.token_ok else 1)
+            return CommandResult(
+                returncode=0 if self.token_ok else 1,
+                stdout="sample-access-token\n" if self.token_ok else "",
+            )
+        if cmd[:2] == ["podman", "login"] and "--authfile" in cmd:
+            auth_path = Path(cmd[cmd.index("--authfile") + 1])
+            auth_path.write_text('{"auths":{}}', encoding="utf-8")
+            return CommandResult(returncode=0)
         return CommandResult(returncode=0)
 
 
@@ -453,3 +460,104 @@ def test_cli_set_and_show_updates_and_displays_profile(
     assert json_out["project"] == "new-proj-123"
     assert json_out["region"] == "europe-west1"
     assert json_out["zone"] == "europe-west1-b"
+
+
+def test_cli_docker_auth_podman_and_env_exports_registry_auth_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("REGISTRY_AUTH_FILE", raising=False)
+    store, adapter, runner = _make_env(tmp_path, token_ok=True)
+    profile = Profile(
+        name="work",
+        gcloud_config="gcm-work",
+        universe_domain="googleapis.com",
+        project_prefix="",
+        auth_mode=AuthMode.CLASSIC,
+        region="europe-west1",
+    )
+    store.upsert(profile)
+    atomic_write_private(store.adc_file_for("work"), '{"type": "authorized_user"}')
+
+    rc = main(["docker-auth", "work", "--engine", "podman"], store=store, adapter=adapter)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "europe-west1-docker.pkg.dev" in out
+    assert "gsw work" in out
+    assert any(c[:2] == ["podman", "login"] for c in runner.calls)
+
+    rc_env = main(["env", "work", "--shell", "bash"], store=store, adapter=adapter)
+    assert rc_env == 0
+    env_out = capsys.readouterr().out
+    assert f"export REGISTRY_AUTH_FILE={store.registry_auth_file_for('work')}" in env_out
+
+
+def test_cli_auth_docker_flag_and_adc_only_rejection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, runner = _make_env(tmp_path, token_ok=True)
+    profile = Profile(
+        name="work",
+        gcloud_config="gcm-work",
+        universe_domain="googleapis.com",
+        project_prefix="",
+        auth_mode=AuthMode.CLASSIC,
+        region="europe-west1",
+    )
+    store.upsert(profile)
+    atomic_write_private(store.adc_file_for("work"), '{"type": "authorized_user"}')
+
+    rc_bad = main(["auth", "work", "--adc-only", "--docker"], store=store, adapter=adapter)
+    assert rc_bad == 1
+    assert "--adc-only" in capsys.readouterr().err
+
+    rc_ok = main(
+        ["auth", "work", "--docker", "--engine", "docker"],
+        store=store,
+        adapter=adapter,
+    )
+    assert rc_ok == 0
+    out = capsys.readouterr().out
+    assert "europe-west1-docker.pkg.dev" in out
+    assert any("configure-docker" in c for c in runner.calls)
+
+
+def test_cli_create_and_set_registries_and_clear(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, _ = _make_env(tmp_path)
+    rc_create = main(
+        [
+            "create",
+            "--name",
+            "regp",
+            "--universe",
+            "gcp",
+            "--auth-mode",
+            "classic",
+            "--registry",
+            "europe-west1-docker.pkg.dev",
+            "--registry",
+            "us-docker.pkg.dev",
+            "--no-auth",
+        ],
+        store=store,
+        adapter=adapter,
+    )
+    assert rc_create == 0
+    _ = capsys.readouterr()
+    assert store.get("regp").registries == (
+        "europe-west1-docker.pkg.dev",
+        "us-docker.pkg.dev",
+    )
+
+    rc_set = main(
+        ["set", "regp", "--registry", "asia-docker.pkg.dev"],
+        store=store,
+        adapter=adapter,
+    )
+    assert rc_set == 0
+    assert store.get("regp").registries == ("asia-docker.pkg.dev",)
+
+    rc_clear = main(["set", "regp", "--clear-registries"], store=store, adapter=adapter)
+    assert rc_clear == 0
+    assert store.get("regp").registries == ()

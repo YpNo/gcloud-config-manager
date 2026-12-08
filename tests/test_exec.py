@@ -100,3 +100,37 @@ def test_exec_in_profile_refuses_empty_command(tmp_path: Path) -> None:
     )
     with pytest.raises(ValidationError):
         exec_in_profile(store, RecordingRunner(), "dev", ["--"])
+
+
+def test_exec_in_profile_isolates_registry_auth_file(tmp_path: Path) -> None:
+    store = ProfileStore(GcmPaths(tmp_path / "gcm", tmp_path / "gcloud"))
+    prod = Profile(
+        name="prod",
+        gcloud_config="s3ns-prod",
+        universe_domain="s3nsapis.fr",
+        project_prefix="s3ns",
+        auth_mode=AuthMode.WIF,
+    )
+    dev = Profile(
+        name="dev",
+        gcloud_config="s3ns-dev",
+        universe_domain="googleapis.com",
+        project_prefix="",
+        auth_mode=AuthMode.CLASSIC,
+    )
+    store.upsert(prod)
+    store.upsert(dev)
+
+    reg_file = store.registry_auth_file_for("prod")
+    reg_file.parent.mkdir(parents=True)
+    reg_file.write_text('{"auths":{}}', encoding="utf-8")
+
+    runner = RecordingRunner()
+    exec_in_profile(store, runner, "prod", ["podman", "pull", "img"], base_env={"PATH": "/usr/bin"})
+    prod_env = runner.calls[0][1]
+    assert prod_env["REGISTRY_AUTH_FILE"] == str(reg_file)
+
+    runner.calls.clear()
+    exec_in_profile(store, runner, "dev", ["podman", "pull", "img"], base_env=prod_env)
+    dev_env = runner.calls[0][1]
+    assert "REGISTRY_AUTH_FILE" not in dev_env

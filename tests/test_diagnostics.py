@@ -164,3 +164,32 @@ def test_prompt_status_handles_valid_expired_naive_and_missing_db(tmp_path: Path
     with sqlite3.connect(gcloud_dir / "access_tokens.db") as con:
         con.execute("UPDATE access_tokens SET token_expiry = ?", ("not-a-timestamp",))
     assert prompt_status(store, "thp", now=now) == "[gcm:thp]"
+
+
+def test_run_doctor_checks_registry_auth_perms_split_brain_and_symlink_hostile(
+    tmp_path: Path,
+) -> None:
+    store, _ = _seed_profile(tmp_path)
+    reg_file = store.registry_auth_file_for("thp")
+    reg_file.parent.mkdir(parents=True, exist_ok=True)
+    reg_file.write_text('{"auths":{}}', encoding="utf-8")
+    os.chmod(reg_file, 0o644)
+
+    findings = run_doctor(
+        store,
+        environ={
+            "GCM_PROFILE": "thp",
+            "REGISTRY_AUTH_FILE": str(tmp_path / "other-auth.json"),
+        },
+    )
+    codes = {f.code for f in findings}
+    assert "WEAK_PERMISSIONS" in codes
+    assert "REGISTRY_AUTH_SPLIT_BRAIN" in codes
+
+    # Symlink registry auth file flagged by doctor
+    reg_file.unlink()
+    real = tmp_path / "real.json"
+    real.write_text("{}", encoding="utf-8")
+    reg_file.symlink_to(real)
+    sym_findings = run_doctor(store, environ={})
+    assert "SYMLINK_CREDENTIAL" in {f.code for f in sym_findings}

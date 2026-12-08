@@ -16,6 +16,7 @@ _SUBCOMMANDS = (
     "env",
     "shell-init",
     "auth",
+    "docker-auth",
     "create",
     "set",
     "show",

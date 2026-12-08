@@ -334,3 +334,72 @@ def test_update_profile_updates_store_and_syncs_gcloud_config(tmp_path: Path) ->
         "--configuration",
         "s3ns-thp",
     ] in runner.calls
+
+
+def test_create_and_update_profile_registries_and_clear(tmp_path: Path) -> None:
+    store = ProfileStore(GcmPaths(tmp_path / "gcm", tmp_path / "gcloud"))
+    adapter = GcloudAdapter(store=store, runner=FakeRunner())
+    wif = _write_wif_json(tmp_path / "wif.json")
+
+    created = create_profile(
+        store,
+        adapter,
+        FakePrompter([], [], []),
+        request=CreateRequest(
+            name="thp",
+            universe="s3ns",
+            auth_mode=AuthMode.WIF,
+            wif_login_config=str(wif),
+            registries=("u-france-east1-docker.s3nsregistry.fr",),
+        ),
+    )
+    assert created.registries == ("u-france-east1-docker.s3nsregistry.fr",)
+    assert store.get("thp").registries == ("u-france-east1-docker.s3nsregistry.fr",)
+
+    with pytest.raises(ValidationError):
+        update_profile(
+            store,
+            adapter,
+            "thp",
+            UpdateRequest(
+                registries=("u-france-east1-docker.s3nsregistry.fr",),
+                clear_registries=True,
+            ),
+        )
+
+    cleared = update_profile(store, adapter, "thp", UpdateRequest(clear_registries=True))
+    assert cleared.registries == ()
+    assert store.get("thp").registries == ()
+
+
+def test_remove_profile_registry_auth_file_cleanup_and_symlink_refusal(tmp_path: Path) -> None:
+    store = ProfileStore(GcmPaths(tmp_path / "gcm", tmp_path / "gcloud"))
+    adapter = GcloudAdapter(store=store, runner=FakeRunner())
+    create_profile(
+        store,
+        adapter,
+        FakePrompter([], [], []),
+        request=CreateRequest(name="io", universe="gcp", auth_mode=AuthMode.CLASSIC),
+    )
+    reg_file = store.registry_auth_file_for("io")
+    reg_file.parent.mkdir(parents=True)
+    reg_file.write_text('{"auths":{}}', encoding="utf-8")
+
+    remove_profile(store, adapter, "io")
+    assert not reg_file.exists()
+
+    # Symlinked registry auth file is refused before deleting the profile
+    create_profile(
+        store,
+        adapter,
+        FakePrompter([], [], []),
+        request=CreateRequest(name="io", universe="gcp", auth_mode=AuthMode.CLASSIC),
+    )
+    target = tmp_path / "target.json"
+    target.write_text("{}", encoding="utf-8")
+    reg_file.symlink_to(target)
+
+    with pytest.raises(ValidationError):
+        remove_profile(store, adapter, "io")
+    assert "io" in store.load()
+    assert target.is_file()

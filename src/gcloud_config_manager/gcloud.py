@@ -27,6 +27,7 @@ _SCRUB_EXACT = frozenset(
         "GOOGLE_BILLING_PROJECT",
         "USER_PROJECT_OVERRIDE",
         "KUBECONFIG",
+        "REGISTRY_AUTH_FILE",
     }
 )
 
@@ -246,6 +247,8 @@ class GcloudAdapter:
                     f"Failed creating configuration {profile.gcloud_config!r}: {res.stderr}"
                 )
         props: list[tuple[str, str]] = [("core/universe_domain", profile.universe_domain)]
+        if profile.universe_domain != "googleapis.com":
+            props.append(("artifacts/allow_unrecognized_registry", "true"))
         for prop, val in (
             ("core/project", profile.project),
             ("core/account", profile.account),
