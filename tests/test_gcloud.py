@@ -141,6 +141,8 @@ def test_liveness_checks_discard_stdout_and_scrub_env(tmp_path: Path) -> None:
     assert adc_discard is True
     assert adc_env["GOOGLE_APPLICATION_CREDENTIALS"] == str(adc_file)
     assert adc_env["GOOGLE_CLOUD_UNIVERSE_DOMAIN"] == "s3nsapis.fr"
+    assert adc_env["CLOUDSDK_ACTIVE_CONFIG_NAME"] == "s3ns-thp"
+    assert adc_env["CLOUDSDK_CORE_UNIVERSE_DOMAIN"] == "s3nsapis.fr"
 
 
 def test_authenticate_isolated_adc_and_skips_valid_tokens(tmp_path: Path) -> None:
