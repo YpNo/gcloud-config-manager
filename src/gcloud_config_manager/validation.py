@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -22,6 +23,7 @@ _PROJECT_ID_RE = re.compile(r"^([a-z0-9][a-z0-9.-]{0,63}:)?[a-z][a-z0-9-]{3,62}$
 _REGION_RE = re.compile(r"^[a-z]+-[a-z0-9-]+$")
 _ZONE_RE = re.compile(r"^[a-z]+-[a-z0-9-]+-[a-z]$")
 _ACCOUNT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@:/+#-]{0,255}$")
+_SA_EMAIL_RE = re.compile(r"^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+\.[a-z]{2,}$")
 _WIF_AUDIENCE_RE = re.compile(
     r"^(//iam\.googleapis\.com/)?locations/[a-z0-9-]+/workforcePools/[a-zA-Z0-9._-]+/providers/[a-zA-Z0-9._-]+$"
 )
@@ -92,6 +94,11 @@ def validate_account(account: str) -> str:
     return _check_regex(account, _ACCOUNT_RE, "account")
 
 
+def validate_service_account_email(email: str) -> str:
+    """Validate a service account email for impersonation."""
+    return _check_regex(email, _SA_EMAIL_RE, "impersonate_service_account")
+
+
 def validate_wif_audience(audience: str) -> str:
     """Validate a Workforce Identity Federation provider audience resource name."""
     return _check_regex(audience, _WIF_AUDIENCE_RE, "wif_audience")
@@ -111,16 +118,32 @@ def validate_safe_path(path: Path, base: Path | None = None) -> Path:
     return resolved
 
 
-def read_no_symlink(path: Path) -> str:
-    """Read UTF-8 text from ``path`` while refusing symlinks via O_NOFOLLOW."""
+def read_no_symlink(path: Path, *, max_bytes: int | None = None) -> str:
+    """Read UTF-8 text from regular ``path`` while refusing symlinks via O_NOFOLLOW."""
     validate_safe_path(path)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
     except OSError as exc:
         raise ValidationError(f"Cannot safely open {path}: {exc}") from exc
-    with os.fdopen(fd, "r", encoding="utf-8") as handle:
-        return handle.read()
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValidationError(f"Path must be a regular file: {path}")
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as handle:
+        if max_bytes is not None:
+            raw_bytes = handle.read(max_bytes + 1)
+            if len(raw_bytes) > max_bytes:
+                raise ValidationError(f"File {path} exceeds {max_bytes} bytes")
+        else:
+            raw_bytes = handle.read()
+    try:
+        return raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValidationError(f"File {path} is not valid UTF-8: {exc}") from exc
 
 
 def validate_profile(profile: Profile) -> Profile:
@@ -141,6 +164,8 @@ def validate_profile(profile: Profile) -> Profile:
         validate_zone(profile.zone)
     if profile.account is not None:
         validate_account(profile.account)
+    if profile.impersonate_service_account is not None:
+        validate_service_account_email(profile.impersonate_service_account)
     if profile.wif_login_config is not None:
         validate_safe_path(Path(profile.wif_login_config))
     return profile

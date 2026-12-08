@@ -42,6 +42,8 @@ def format_env_export(key: str, value: str | None, shell: ShellKind) -> str:
 def build_profile_env(
     profile: Profile,
     adc_file: Path,
+    *,
+    kubeconfig_file: Path | None = None,
 ) -> tuple[dict[str, str | None], list[str]]:
     """Compute fail-closed environment variables and warnings for ``profile``."""
     validate_profile(profile)
@@ -54,6 +56,7 @@ def build_profile_env(
     universe_val = None if profile.universe_domain == "googleapis.com" else profile.universe_domain
     billing_val = profile.billing_project if profile.billing_project else None
     override_val = "true" if (profile.user_project_override and billing_val) else None
+    kc_val = str(kubeconfig_file) if (profile.kubeconfig_isolated and kubeconfig_file) else None
 
     env_map: dict[str, str | None] = {
         "CLOUDSDK_ACTIVE_CONFIG_NAME": profile.gcloud_config,
@@ -62,6 +65,8 @@ def build_profile_env(
         "CLOUDSDK_CORE_UNIVERSE_DOMAIN": None,
         "GOOGLE_BILLING_PROJECT": billing_val,
         "USER_PROJECT_OVERRIDE": override_val,
+        "CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT": profile.impersonate_service_account,
+        "KUBECONFIG": kc_val,
         "GCM_PROFILE": profile.name,
     }
     return env_map, warnings
@@ -71,55 +76,120 @@ def render_env(
     profile: Profile,
     adc_file: Path,
     shell: ShellKind,
+    *,
+    kubeconfig_file: Path | None = None,
 ) -> tuple[str, list[str]]:
     """Render shell statements to activate ``profile`` in the current shell."""
-    env_map, warnings = build_profile_env(profile, adc_file)
+    env_map, warnings = build_profile_env(profile, adc_file, kubeconfig_file=kubeconfig_file)
     lines = [format_env_export(key, value, shell) for key, value in env_map.items()]
     return "\n".join(lines) + "\n", warnings
 
 
-def render_shell_init(shell: ShellKind, gcm_bin: str = "gcm") -> str:
-    """Render shell helper functions (``gsw``, ``gauth``, ``gcm_prompt_info``)."""
-    if shell == ShellKind.FISH:
-        quoted_bin = quote_fish(gcm_bin)
-        return (
-            f"function gsw\n"
-            f"    set -l out (command {quoted_bin} env --shell fish $argv)\n"
-            f"    or return $status\n"
-            f"    printf '%s\\n' $out | source\n"
-            f"end\n\n"
-            f"function gauth\n"
-            f"    command {quoted_bin} auth $argv\n"
-            f"    or return $status\n"
-            f"    if test (count $argv) -ge 1; and not string match -q -- '-*' $argv[1]\n"
-            f"        gsw $argv[1]\n"
-            f"    end\n"
-            f"end\n\n"
-            f"function gcm_prompt_info\n"
-            f'    if set -q GCM_PROFILE; and test -n "$GCM_PROFILE"\n'
-            f"        printf '[gcm:%s]' \"$GCM_PROFILE\"\n"
+def _render_fish_init(quoted_bin: str, *, auto_switch: bool) -> str:
+    hook = ""
+    if auto_switch:
+        hook = (
+            f"\nfunction _gcm_auto_switch --on-variable PWD\n"
+            f"    set -l out (command {quoted_bin} auto-switch --shell fish 2>/dev/null)\n"
+            f'    if test $status -eq 0; and test -n "$out"\n'
+            f"        printf '%s\\n' $out | source\n"
             f"    end\n"
             f"end\n"
         )
+    return (
+        f"function gsw\n"
+        f"    set -l target $argv\n"
+        f"    if test (count $argv) -eq 0\n"
+        f"        set target (command {quoted_bin} pick)\n"
+        f"        or return $status\n"
+        f"    end\n"
+        f"    set -l out (command {quoted_bin} env --shell fish $target)\n"
+        f"    or return $status\n"
+        f"    printf '%s\\n' $out | source\n"
+        f"end\n\n"
+        f"function gauth\n"
+        f"    command {quoted_bin} auth $argv\n"
+        f"    or return $status\n"
+        f"    if test (count $argv) -ge 1; and not string match -q -- '-*' $argv[1]\n"
+        f"        set -l out (command {quoted_bin} env --shell fish $argv[1])\n"
+        f"        or return $status\n"
+        f"        printf '%s\\n' $out | source\n"
+        f"    end\n"
+        f"end\n\n"
+        f"function gcm_prompt_info\n"
+        f'    if set -q GCM_PROFILE; and test -n "$GCM_PROFILE"\n'
+        f'        command {quoted_bin} prompt "$GCM_PROFILE" 2>/dev/null\n'
+        f"        or printf '[gcm:%s]' \"$GCM_PROFILE\"\n"
+        f"    end\n"
+        f"end\n"
+        f"{hook}"
+    )
+
+
+def _render_posix_auto_switch(quoted_bin: str, shell: ShellKind) -> str:
+    flag = shell.value
+    if shell == ShellKind.ZSH:
+        return (
+            f"\nfunction _gcm_auto_switch {{\n"
+            f"  local out\n"
+            f'  out="$(command {quoted_bin} auto-switch --shell zsh 2>/dev/null)" || return 0\n'
+            f'  [ -n "$out" ] && eval "$out"\n'
+            f"}}\n"
+            f"typeset -ag chpwd_functions\n"
+            f"chpwd_functions=(${{chpwd_functions:#_gcm_auto_switch}} _gcm_auto_switch)\n"
+        )
+    return (
+        f'\n_GCM_LAST_DIR=""\n'
+        f"function _gcm_auto_switch {{\n"
+        f'  if [ "$PWD" != "$_GCM_LAST_DIR" ]; then\n'
+        f'    _GCM_LAST_DIR="$PWD"\n'
+        f"    local out\n"
+        f'    out="$(command {quoted_bin} auto-switch --shell {flag} 2>/dev/null)" || return 0\n'
+        f'    [ -n "$out" ] && eval "$out"\n'
+        f"  fi\n"
+        f"}}\n"
+        f'PROMPT_COMMAND="_gcm_auto_switch${{PROMPT_COMMAND:+;$PROMPT_COMMAND}}"\n'
+    )
+
+
+def render_shell_init(
+    shell: ShellKind,
+    gcm_bin: str = "gcm",
+    *,
+    auto_switch: bool = False,
+) -> str:
+    """Render shell helper functions (``gsw``, ``gauth``, ``gcm_prompt_info``)."""
+    if shell == ShellKind.FISH:
+        return _render_fish_init(quote_fish(gcm_bin), auto_switch=auto_switch)
 
     quoted_bin = quote_posix(gcm_bin)
     shell_flag = shell.value
+    hook = _render_posix_auto_switch(quoted_bin, shell) if auto_switch else ""
     return (
         f"unalias gcm gsw gauth 2>/dev/null || true\n\n"
         f"function gsw {{\n"
-        f"  local out\n"
-        f'  out="$(command {quoted_bin} env --shell {shell_flag} "$@")" || return $?\n'
+        f"  local out target\n"
+        f'  if [ "$#" -eq 0 ]; then\n'
+        f'    target="$(command {quoted_bin} pick)" || return $?\n'
+        f'    out="$(command {quoted_bin} env --shell {shell_flag} "$target")" || return $?\n'
+        f"  else\n"
+        f'    out="$(command {quoted_bin} env --shell {shell_flag} "$@")" || return $?\n'
+        f"  fi\n"
         f'  eval "$out"\n'
         f"}}\n\n"
         f"function gauth {{\n"
         f'  command {quoted_bin} auth "$@" || return $?\n'
         f'  if [ "$#" -ge 1 ] && [ "${{1#-}}" = "$1" ]; then\n'
-        f'    gsw "$1"\n'
+        f"    local out\n"
+        f'    out="$(command {quoted_bin} env --shell {shell_flag} "$1")" || return $?\n'
+        f'    eval "$out"\n'
         f"  fi\n"
         f"}}\n\n"
         f"function gcm_prompt_info {{\n"
         f'  if [ -n "${{GCM_PROFILE:-}}" ]; then\n'
-        f'    printf "[gcm:%s]" "$GCM_PROFILE"\n'
+        f'    command {quoted_bin} prompt "$GCM_PROFILE" 2>/dev/null \\\n'
+        f'      || printf "[gcm:%s]" "$GCM_PROFILE"\n'
         f"  fi\n"
         f"}}\n"
+        f"{hook}"
     )

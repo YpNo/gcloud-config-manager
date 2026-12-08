@@ -35,11 +35,12 @@ class FakeRunner:
         argv: Sequence[str],
         *,
         env: Mapping[str, str] | None = None,
-        timeout: float = 30.0,
+        timeout: float | None = 30.0,
         capture_output: bool = True,
         discard_stdout: bool = False,
+        input: str | None = None,
     ) -> CommandResult:
-        del timeout, capture_output
+        del timeout, capture_output, input
         self.calls.append((list(argv), dict(env or {}), discard_stdout))
         if self._responses:
             return self._responses.pop(0)
@@ -233,3 +234,39 @@ def test_subprocess_runner_wraps_oserror_and_timeout_in_gcloud_error() -> None:
         runner.run(["nonexistent-gcm-binary-12345"])
     with pytest.raises(GcloudError, match="Command"):
         runner.run([sys.executable, "-c", "import time; time.sleep(1)"], timeout=0.05)
+
+
+def test_scrubbed_gcloud_env_strips_kubeconfig(tmp_path: Path) -> None:
+    clean = scrubbed_gcloud_env({"PATH": "/usr/bin", "KUBECONFIG": str(tmp_path / "kc.yaml")})
+    assert clean == {"PATH": "/usr/bin"}
+
+
+def test_impersonate_service_account_in_adc_and_named_config(tmp_path: Path) -> None:
+    store = ProfileStore(GcmPaths(tmp_path / "gcm", tmp_path / "gcloud"))
+    sa = "tf@my-proj.s3ns.iam.gserviceaccount.com"
+    p = Profile(
+        name="thp",
+        gcloud_config="s3ns-thp",
+        universe_domain="s3nsapis.fr",
+        project_prefix="s3ns",
+        auth_mode=AuthMode.WIF,
+        wif_login_config=_s3ns_profile(tmp_path).wif_login_config,
+        impersonate_service_account=sa,
+    )
+    runner = FakeRunner()
+    adapter = GcloudAdapter(store=store, runner=runner)
+    adapter.ensure_named_config(p)
+    assert [
+        "gcloud",
+        "config",
+        "set",
+        "auth/impersonate_service_account",
+        sa,
+        "--configuration",
+        "s3ns-thp",
+    ] in [c[0] for c in runner.calls]
+
+    runner.calls.clear()
+    adapter.login_adc_isolated(p)
+    adc_argv = runner.calls[0][0]
+    assert f"--impersonate-service-account={sa}" in adc_argv

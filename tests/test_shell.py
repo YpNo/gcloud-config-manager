@@ -107,3 +107,47 @@ def test_render_shell_init_all_shells() -> None:
 
     with pytest.raises(ValidationError):
         render_shell_init(ShellKind.ZSH, gcm_bin="gcm\nid")
+
+
+def test_render_env_impersonate_and_kubeconfig(tmp_path: Path) -> None:
+    adc_file = tmp_path / "adc.json"
+    adc_file.write_text("{}", encoding="utf-8")
+    kc_file = tmp_path / "kubeconfigs" / "thp.yaml"
+    p = Profile(
+        name="thp",
+        gcloud_config="s3ns-thp",
+        universe_domain="s3nsapis.fr",
+        project_prefix="s3ns",
+        auth_mode=AuthMode.WIF,
+        impersonate_service_account="tf@thp.s3ns.iam.gserviceaccount.com",
+        kubeconfig_isolated=True,
+    )
+    script, _ = render_env(p, adc_file, ShellKind.ZSH, kubeconfig_file=kc_file)
+    assert (
+        "export CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT=tf@thp.s3ns.iam.gserviceaccount.com"
+        in script
+    )
+    assert f"export KUBECONFIG={quote_posix(str(kc_file))}" in script
+
+    # Profile without impersonation or isolated kubeconfig explicitly unsets both
+    script2, _ = render_env(_gcp_profile(), adc_file, ShellKind.BASH)
+    assert "unset CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT" in script2
+    assert "unset KUBECONFIG" in script2
+
+
+def test_render_shell_init_auto_switch_and_picker() -> None:
+    zsh_default = render_shell_init(ShellKind.ZSH)
+    assert "gcm pick" in zsh_default
+    assert "auto-switch" not in zsh_default
+    assert '[ -n "${GCM_PROFILE:-}" ]' in zsh_default
+
+    zsh_auto = render_shell_init(ShellKind.ZSH, auto_switch=True)
+    assert "chpwd_functions" in zsh_auto
+    assert "auto-switch" in zsh_auto
+
+    bash_auto = render_shell_init(ShellKind.BASH, auto_switch=True)
+    assert "_GCM_LAST_DIR" in bash_auto
+    assert "PROMPT_COMMAND" in bash_auto
+
+    fish_auto = render_shell_init(ShellKind.FISH, auto_switch=True)
+    assert "--on-variable PWD" in fish_auto

@@ -81,6 +81,8 @@ class CreateRequest:
     wif_login_config: str | None = None
     wif_audience: str | None = None
     authenticate_now: bool | None = None
+    impersonate_service_account: str | None = None
+    kubeconfig_isolated: bool | None = None
 
 
 @dataclass(slots=True)
@@ -210,6 +212,19 @@ def _opt_ask(
     return ans or None
 
 
+def _opt_confirm(
+    req_val: bool | None,
+    prompter: Prompter,
+    label: str,
+    *,
+    default: bool,
+    interactive: bool,
+) -> bool:
+    if req_val is not None:
+        return req_val
+    return prompter.confirm(label, default=default) if interactive else default
+
+
 def _collect_optional_fields(
     req: CreateRequest,
     domain: str,
@@ -233,14 +248,12 @@ def _collect_optional_fields(
         "Billing project override (optional)",
         interactive=interactive,
     )
-    user_override = (
-        req.user_project_override
-        if req.user_project_override is not None
-        else (
-            prompter.confirm("Enable USER_PROJECT_OVERRIDE?", default=bool(billing_project))
-            if (interactive and billing_project)
-            else bool(billing_project)
-        )
+    user_override = _opt_confirm(
+        req.user_project_override,
+        prompter,
+        "Enable USER_PROJECT_OVERRIDE?",
+        default=bool(billing_project),
+        interactive=interactive and bool(billing_project),
     )
     def_region, def_zone = _DEFAULT_REGIONS.get(domain, ("", ""))
     region = _opt_ask(
@@ -257,6 +270,19 @@ def _collect_optional_fields(
         default=def_zone or None,
         interactive=interactive,
     )
+    impersonate_sa = _opt_ask(
+        req.impersonate_service_account,
+        prompter,
+        "Impersonate service account (optional)",
+        interactive=interactive,
+    )
+    kubeconfig_isolated = _opt_confirm(
+        req.kubeconfig_isolated,
+        prompter,
+        "Isolate KUBECONFIG per profile?",
+        default=False,
+        interactive=interactive,
+    )
     return {
         "project": project,
         "quota_project": quota_project,
@@ -264,6 +290,8 @@ def _collect_optional_fields(
         "user_project_override": user_override,
         "region": region,
         "zone": zone,
+        "impersonate_service_account": impersonate_sa,
+        "kubeconfig_isolated": kubeconfig_isolated,
     }
 
 
@@ -332,6 +360,12 @@ def create_profile(
             region=opts["region"] if isinstance(opts["region"], str) else None,
             zone=opts["zone"] if isinstance(opts["zone"], str) else None,
             wif_login_config=wif_path,
+            impersonate_service_account=(
+                opts["impersonate_service_account"]
+                if isinstance(opts["impersonate_service_account"], str)
+                else None
+            ),
+            kubeconfig_isolated=bool(opts["kubeconfig_isolated"]),
         )
     )
     adapter.ensure_named_config(profile)
@@ -458,6 +492,70 @@ def _migrate_adc_file(
     except json.JSONDecodeError:
         report.warnings.append(f"{name}: legacy ADC file is not valid JSON")
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateRequest:
+    """Parameters for ``gcm set`` to update an existing profile."""
+
+    project: str | None = None
+    quota_project: str | None = None
+    billing_project: str | None = None
+    user_project_override: bool | None = None
+    region: str | None = None
+    zone: str | None = None
+    impersonate_service_account: str | None = None
+    kubeconfig_isolated: bool | None = None
+    wif_login_config: str | None = None
+    account: str | None = None
+
+
+def _opt_update_str(new_val: str | None, current_val: str | None) -> str | None:
+    if new_val is None:
+        return current_val
+    return new_val or None
+
+
+def update_profile(
+    store: ProfileStore,
+    adapter: GcloudAdapter,
+    name: str,
+    request: UpdateRequest,
+) -> Profile:
+    """Update profile fields in ``profiles.toml`` and sync to ``gcloud`` config."""
+    current = store.get(name)
+    updated = validate_profile(
+        Profile(
+            name=current.name,
+            gcloud_config=current.gcloud_config,
+            universe_domain=current.universe_domain,
+            project_prefix=current.project_prefix,
+            auth_mode=current.auth_mode,
+            project=_opt_update_str(request.project, current.project),
+            quota_project=_opt_update_str(request.quota_project, current.quota_project),
+            billing_project=_opt_update_str(request.billing_project, current.billing_project),
+            user_project_override=(
+                request.user_project_override
+                if request.user_project_override is not None
+                else current.user_project_override
+            ),
+            region=_opt_update_str(request.region, current.region),
+            zone=_opt_update_str(request.zone, current.zone),
+            wif_login_config=_opt_update_str(request.wif_login_config, current.wif_login_config),
+            account=_opt_update_str(request.account, current.account),
+            impersonate_service_account=_opt_update_str(
+                request.impersonate_service_account, current.impersonate_service_account
+            ),
+            kubeconfig_isolated=(
+                request.kubeconfig_isolated
+                if request.kubeconfig_isolated is not None
+                else current.kubeconfig_isolated
+            ),
+        )
+    )
+    adapter.ensure_named_config(updated)
+    store.upsert(updated)
+    return updated
 
 
 def remove_profile(

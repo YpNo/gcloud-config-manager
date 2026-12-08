@@ -52,6 +52,10 @@ class GcmPaths:
     def global_adc_file(self) -> Path:
         return self.gcloud_config_dir / "application_default_credentials.json"
 
+    @property
+    def kubeconfigs_dir(self) -> Path:
+        return self.gcloud_config_dir / "kubeconfigs"
+
 
 def ensure_private_dir(path: Path) -> Path:
     """Ensure ``path`` exists (not a symlink) with ``0o700`` permissions."""
@@ -93,6 +97,7 @@ def _serialize_profiles(profiles: Mapping[str, Profile]) -> str:
         lines.append(f"project_prefix = {_toml_str(p.project_prefix)}")
         lines.append(f"auth_mode = {_toml_str(p.auth_mode.value)}")
         lines.append(f"user_project_override = {'true' if p.user_project_override else 'false'}")
+        lines.append(f"kubeconfig_isolated = {'true' if p.kubeconfig_isolated else 'false'}")
         for opt_key in (
             "project",
             "quota_project",
@@ -101,6 +106,7 @@ def _serialize_profiles(profiles: Mapping[str, Profile]) -> str:
             "zone",
             "wif_login_config",
             "account",
+            "impersonate_service_account",
         ):
             val = getattr(p, opt_key)
             if val is not None:
@@ -130,6 +136,8 @@ def _parse_profile_entry(name: str, raw: Any) -> Profile:
             zone=_opt_str(raw.get("zone")),
             wif_login_config=_opt_str(raw.get("wif_login_config")),
             account=_opt_str(raw.get("account")),
+            impersonate_service_account=_opt_str(raw.get("impersonate_service_account")),
+            kubeconfig_isolated=_opt_bool(raw.get("kubeconfig_isolated", False)),
         )
     except (KeyError, ValueError) as exc:
         raise StoreError(f"Malformed profile {name!r}: {exc}") from exc
@@ -234,4 +242,14 @@ class ProfileStore:
         candidate = adc_dir / "application_default_credentials.json"
         if candidate.is_symlink():
             raise ValidationError(f"ADC file cannot be a symlink: {candidate}")
+        return candidate
+
+    def kubeconfig_file_for(self, name: str) -> Path:
+        """Return the confined isolated KUBECONFIG path for ``name``."""
+        validate_profile_name(name)
+        kc_dir = ensure_private_dir(self.paths.kubeconfigs_dir)
+        candidate = kc_dir / f"{name}.yaml"
+        validate_safe_path(candidate, base=self.paths.kubeconfigs_dir)
+        if candidate.is_symlink():
+            raise ValidationError(f"KUBECONFIG file cannot be a symlink: {candidate}")
         return candidate

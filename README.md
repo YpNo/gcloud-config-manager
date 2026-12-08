@@ -83,7 +83,7 @@ uv tool install .
 
 ### Shell Integration
 
-Add one line to your shell startup file (`~/.zshrc` or `~/.bashrc`):
+Add one line **at the end** of your shell startup file (`~/.zshrc` after Oh My Zsh, or `~/.bashrc`):
 
 ```bash
 # Uses `command gcm` to bypass Oh My Zsh's `alias gcm='git checkout ...'` on load,
@@ -118,6 +118,8 @@ PS1='$(gcm_prompt_info) '"$PS1"
 | `GOOGLE_CLOUD_UNIVERSE_DOMAIN` | env (set/unset by `gsw`) | Sovereign universe domain; explicitly unset on `googleapis.com` |
 | `CLOUDSDK_CORE_UNIVERSE_DOMAIN` | env (unset by `gsw`) | Cleared to prevent shadowing `CLOUDSDK_ACTIVE_CONFIG_NAME` |
 | `GOOGLE_BILLING_PROJECT` / `USER_PROJECT_OVERRIDE` | env (optional) | Billing project override when configured for the profile |
+| `CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT` | env (set/unset by `gsw`) | Service account impersonation email for the active profile |
+| `KUBECONFIG` | env (opt-in via `kubeconfig_isolated`) | Isolated `~/.config/gcloud/kubeconfigs/<profile>.yaml` when enabled; unset otherwise |
 | `GCM_PROFILE` | env (set by `gsw`) | Active `gcm` profile name for prompt integration |
 
 ---
@@ -144,30 +146,32 @@ gcm create --name s3ns-prod --universe s3ns \
   --project s3ns:my-project --quota-project s3ns:my-project
 ```
 
-### 3. Daily Switching & Smart Authentication
+### 3. Daily Switching, Execution & Smart Authentication
 
 ```bash
 # Terminal A: work on S3NS
 gauth s3ns-prod          # logs in only what's expired (CLI / ADC), then switches
 gsw s3ns-prod            # instant per-shell switch
+gsw                      # interactive picker (uses fzf if installed, else numbered menu)
 
-# Terminal B: simultaneously work on Public GCP without touching Terminal A
-gsw work
+# One-shot command in an isolated profile without changing your current shell
+gcm exec s3ns-prod -- terraform plan
 
-# Explicitly update global defaults too (for IDEs / GUI tools)
-gsw work --global
+# Optional: SA impersonation & isolated KUBECONFIG (GKE)
+gcm create --name gke-prod --universe s3ns --impersonate-sa tf@prod.s3ns.iam.gserviceaccount.com --kubeconfig-isolated
 
-# Force re-auth or target only CLI / ADC
-gcm auth s3ns-prod --force
-gcm auth s3ns-prod --adc-only
+# Optional: enable shell completion & opt-in .gcm-profile directory auto-switch
+eval "$(command gcm shell-init zsh --auto-switch)"
+eval "$(command gcm completion zsh)"
 ```
 
-### 4. Status & Troubleshooting
+### 4. Inspect, Update & Troubleshoot
 
 ```bash
-gcm status               # aligned overview of all profiles
+gcm status               # aligned overview of all profiles (includes project & region)
 gcm status --live        # probes live CLI and ADC token validity
-gcm status --json        # machine-readable output
+gcm show s3ns-prod       # full profile details (zone, quota project, impersonation, etc.)
+gcm set s3ns-prod --project s3ns:new-proj --region u-france-east1 --zone u-france-east1-b
 gcm doctor               # checks split-brain, env shadowing, permissions, WIF JSONs
 gcm remove old-profile   # removes profile & isolated ADC (--delete-gcloud-config optional)
 ```

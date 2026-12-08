@@ -16,6 +16,7 @@ from gcloud_config_manager.validation import (
     validate_profile_name,
     validate_project_id,
     validate_safe_path,
+    validate_service_account_email,
     validate_universe_domain,
     validate_wif_audience,
     validate_wif_login_config,
@@ -233,3 +234,28 @@ def test_validate_wif_login_config_rejects_bad_auth_url_domain(tmp_path: Path) -
         validate_wif_login_config(wif_file, "s3nsapis.fr", allowed_web_domain="s3nscloud.fr")
     with pytest.raises(WifConfigError):
         validate_wif_login_config(wif_file, "s3nsapis.fr", allowed_web_domain=None)
+
+
+def test_validate_service_account_email_valid_and_hostile() -> None:
+    assert (
+        validate_service_account_email("tf@my-proj.s3ns.iam.gserviceaccount.com")
+        == "tf@my-proj.s3ns.iam.gserviceaccount.com"
+    )
+    assert validate_service_account_email("sa@proj.iam.gserviceaccount.com")
+    for bad in ("--flag@evil.com", "not-an-email", "a b@evil.com", "sa@evil\n.com"):
+        with pytest.raises(ValidationError):
+            validate_service_account_email(bad)
+
+
+def test_read_no_symlink_enforces_max_bytes_and_regular_file(tmp_path: Path) -> None:
+    small = tmp_path / "small.txt"
+    small.write_text("thp\n", encoding="utf-8")
+    assert read_no_symlink(small, max_bytes=64) == "thp\n"
+
+    big = tmp_path / "big.txt"
+    big.write_text("a" * 65, encoding="utf-8")
+    with pytest.raises(ValidationError, match="exceeds"):
+        read_no_symlink(big, max_bytes=64)
+
+    with pytest.raises(ValidationError):
+        read_no_symlink(tmp_path)

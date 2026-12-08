@@ -6,12 +6,14 @@ import json
 import os
 import sqlite3
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from gcloud_config_manager.diagnostics import (
     collect_status,
     format_status_json,
     format_status_table,
+    prompt_status,
     run_doctor,
 )
 from gcloud_config_manager.gcloud import GcloudAdapter
@@ -26,11 +28,12 @@ class FakeRunner:
         argv: Sequence[str],
         *,
         env: Mapping[str, str] | None = None,
-        timeout: float = 30.0,
+        timeout: float | None = 30.0,
         capture_output: bool = True,
         discard_stdout: bool = False,
+        input: str | None = None,
     ) -> CommandResult:
-        del argv, env, timeout, capture_output, discard_stdout
+        del argv, env, timeout, capture_output, discard_stdout, input
         return CommandResult(returncode=0, stdout="", stderr="")
 
 
@@ -127,3 +130,37 @@ def test_run_doctor_detects_shadowing_empty_ud_split_brain_and_perms(tmp_path: P
     assert "ADC_SPLIT_BRAIN" in codes
     assert "WEAK_PERMISSIONS" in codes
     assert "MISSING_GCLOUD_CONFIG" in codes
+
+
+def test_prompt_status_handles_valid_expired_naive_and_missing_db(tmp_path: Path) -> None:
+    store, p = _seed_profile(tmp_path)
+    # Missing DB -> graceful [gcm:thp]
+    now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
+    assert prompt_status(store, "thp", now=now) == "[gcm:thp]"
+
+    gcloud_dir = store.paths.gcloud_config_dir
+    gcloud_dir.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(gcloud_dir / "access_tokens.db") as con:
+        con.execute(
+            "CREATE TABLE access_tokens "
+            "(account_id TEXT PRIMARY KEY, access_token TEXT, token_expiry TIMESTAMP)"
+        )
+        # Naive UTC in future (>5m) -> valid
+        con.execute(
+            "INSERT INTO access_tokens VALUES (?, ?, ?)",
+            (f"{p.account}#s3nsapis.fr", "tok", "2026-12-08 12:30:00.123456"),
+        )
+    assert prompt_status(store, "thp", now=now) == "[gcm:thp]"
+
+    # Naive UTC within 5 minutes -> expired indicator '!'
+    with sqlite3.connect(gcloud_dir / "access_tokens.db") as con:
+        con.execute(
+            "UPDATE access_tokens SET token_expiry = ?",
+            ("2026-12-08 12:03:00",),
+        )
+    assert prompt_status(store, "thp", now=now) == "[gcm:thp!]"
+
+    # Malformed timestamp -> graceful fallback [gcm:thp]
+    with sqlite3.connect(gcloud_dir / "access_tokens.db") as con:
+        con.execute("UPDATE access_tokens SET token_expiry = ?", ("not-a-timestamp",))
+    assert prompt_status(store, "thp", now=now) == "[gcm:thp]"
