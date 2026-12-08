@@ -31,6 +31,7 @@ Working across multiple Google Cloud organizations and sovereign universes with 
 - **One-command migration (`gcm import`)**: Imports your existing `~/.config/gcloud/configurations/config_*` and `*_default_credentials.json` files non-destructively.
 - **Per-shell switching (`gsw <profile>`)**: Isolates `gcloud` (`CLOUDSDK_ACTIVE_CONFIG_NAME`), `GOOGLE_APPLICATION_CREDENTIALS` (fail-closed per profile), `GOOGLE_CLOUD_UNIVERSE_DOMAIN`, and billing overrides in your current shell — with an explicit `--global` flag when you also want to update IDE/GUI defaults.
 - **Smart re-authentication (`gauth <profile>`)**: Probes CLI and ADC token liveness first (`DEVNULL`, zero token leakage) and only opens the browser for expired flows, aborting safely on failure.
+- **Multi-universe Artifact Registry auth (`gcm docker-auth`, `gauth --docker`)**: Authenticates Podman (isolated per-profile `REGISTRY_AUTH_FILE` via `--password-stdin`) and Docker (`gcloud auth configure-docker` with sovereign `allow_unrecognized_registry`) across Public GCP, S3NS, S3NS Qual, and GCD Berlin without clobbering tokens across organizations sharing the same registry host.
 - **Visibility & diagnostics (`gcm status`, `gcm doctor`)**: Live token status table, cached access-token expiry, split-brain detection, `CLOUDSDK_CORE_*` shadowing alerts, and file permission audits.
 
 ---
@@ -51,7 +52,7 @@ Working across multiple Google Cloud organizations and sovereign universes with 
 
 - `models.py` / `universes.py` — Frozen domain dataclasses (`Profile`, `UniversePreset`) and built-in presets (`gcp`, `s3ns`, `s3ns-qual`, `gcd-berlin`).
 - `validation.py` / `store.py` — Strict allowlist validation, `urlparse` WIF JSON checks, `O_NOFOLLOW` symlink refusal, `fcntl.flock` locking, and atomic `0600` TOML persistence (`~/.config/gcm/profiles.toml`).
-- `ports.py` / `gcloud.py` — `shell=False` subprocess runner with scrubbed `CLOUDSDK_*`/`GOOGLE_*` env, read-only SQLite metadata inspection (`credentials.db`, `access_tokens.db`), and isolated ADC auth.
+- `ports.py` / `gcloud.py` / `registry.py` — `shell=False` subprocess runner with scrubbed `CLOUDSDK_*`/`GOOGLE_*`/`REGISTRY_AUTH_FILE` env, read-only SQLite metadata inspection, isolated ADC auth, and Podman/Docker Artifact Registry authentication.
 - `shell.py` — Safe `zsh`, `bash`, and `fish` env emitters (`shlex.quote` / dedicated `fish` escaper) and shell hooks (`gsw`, `gauth`, `gcm_prompt_info`).
 - `wizard.py` / `diagnostics.py` / `cli.py` — Interactive `create`/`import`/`remove` flows, `status`/`doctor` diagnostics, and `argparse` entrypoint.
 
@@ -113,6 +114,7 @@ PS1='$(gcm_prompt_info) '"$PS1"
 |---|---|---|
 | `~/.config/gcm/profiles.toml` | TOML (`0600`) | Managed profile definitions (universe, auth mode, project, region/zone) |
 | `~/.config/gcloud/adc-profiles/<profile>/application_default_credentials.json` | JSON (`0600`) | Isolated ADC credentials per profile |
+| `~/.config/gcloud/registry-auth/<profile>.json` | JSON (`0600`) | Isolated Podman Artifact Registry auth file per profile (created on `gcm docker-auth`) |
 | `CLOUDSDK_ACTIVE_CONFIG_NAME` | env (set by `gsw`) | Active `gcloud` named configuration for the current shell |
 | `GOOGLE_APPLICATION_CREDENTIALS` | env (set by `gsw`) | Isolated ADC file path for the current shell |
 | `GOOGLE_CLOUD_UNIVERSE_DOMAIN` | env (set/unset by `gsw`) | Sovereign universe domain; explicitly unset on `googleapis.com` |
@@ -120,6 +122,7 @@ PS1='$(gcm_prompt_info) '"$PS1"
 | `GOOGLE_BILLING_PROJECT` / `USER_PROJECT_OVERRIDE` | env (optional) | Billing project override when configured for the profile |
 | `CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT` | env (set/unset by `gsw`) | Service account impersonation email for the active profile |
 | `KUBECONFIG` | env (opt-in via `kubeconfig_isolated`) | Isolated `~/.config/gcloud/kubeconfigs/<profile>.yaml` when enabled; unset otherwise |
+| `REGISTRY_AUTH_FILE` | env (exported by `gsw` / `gcm exec`) | Points to `~/.config/gcloud/registry-auth/<profile>.json` when present; unset otherwise |
 | `GCM_PROFILE` | env (set by `gsw`) | Active `gcm` profile name for prompt integration |
 
 ---
@@ -165,7 +168,29 @@ eval "$(command gcm shell-init zsh --auto-switch)"
 eval "$(command gcm completion zsh)"
 ```
 
-### 4. Inspect, Update & Troubleshoot
+### 4. Artifact Registry Authentication (Podman & Docker)
+
+`gcm` supports both **Podman** (including macOS Podman's `docker` shim) and **Docker** across Public GCP (`<region>-docker.pkg.dev`), S3NS (`<region>-docker.s3nsregistry.fr`), S3NS Qualification (`<region>-docker.qs3nsregistry.fr`), and GCD Berlin (`<region>-docker.pkg-berlin-build0.goog`).
+
+```bash
+# Authenticate CLI + ADC + Artifact Registry in one step and export REGISTRY_AUTH_FILE
+gauth s3ns-prod --docker
+
+# Or refresh container registry auth on demand (auto-detects Podman / Docker)
+gcm docker-auth s3ns-prod
+gsw s3ns-prod            # exports REGISTRY_AUTH_FILE=~/.config/gcloud/registry-auth/s3ns-prod.json
+
+# Explicit engine, custom/extra registries, or global Podman auth file
+gcm docker-auth s3ns-prod --engine podman --registry u-france-east1-docker.s3nsregistry.fr
+gcm docker-auth work --engine docker --registry europe-west1-docker.pkg.dev
+gcm docker-auth s3ns-prod --global   # writes ~/.config/containers/auth.json instead of isolated file
+
+# Persist default registries on a profile (overrides region-derived default)
+gcm set s3ns-prod --registry u-france-east1-docker.s3nsregistry.fr
+gcm set s3ns-prod --clear-registries
+```
+
+### 5. Inspect, Update & Troubleshoot
 
 ```bash
 gcm status               # aligned overview of all profiles (includes project & region)
@@ -206,7 +231,7 @@ uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-u
 ## Security
 
 - **No secrets stored or logged**: refresh tokens and access tokens never enter `profiles.toml`, logs, or stdout (liveness probes use `subprocess.DEVNULL`).
-- **Strict file hygiene**: `profiles.toml`, lockfiles, and isolated ADC files are written atomically with `0600` permissions inside `0700` directories; symlinks are refused (`O_NOFOLLOW`).
+- **Strict file hygiene**: `profiles.toml`, lockfiles, isolated ADC files, and per-profile `registry-auth/<profile>.json` files are written with `0600` permissions inside `0700` directories; symlinks are refused (`O_NOFOLLOW`), and Podman logins pass bearer tokens exclusively via `--password-stdin`.
 - **Hardened execution & parsing**: `shell=False` with scrubbed subprocess environments, strict `shlex.quote` / `fish` escaping, `urlparse` HTTPS/domain verification on WIF JSONs (rejecting `credential_source.executable`), and read-only SQLite projections (`account_id`, `token_expiry` only).
 
 ---
