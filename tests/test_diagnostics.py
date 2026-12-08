@@ -1,0 +1,129 @@
+"""Tests for status reporting and doctor diagnostics (split-brain, perms, shadowing)."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from gcloud_config_manager.diagnostics import (
+    collect_status,
+    format_status_json,
+    format_status_table,
+    run_doctor,
+)
+from gcloud_config_manager.gcloud import GcloudAdapter
+from gcloud_config_manager.models import AuthMode, Profile
+from gcloud_config_manager.ports import CommandResult
+from gcloud_config_manager.store import GcmPaths, ProfileStore
+
+
+class FakeRunner:
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str] | None = None,
+        timeout: float = 30.0,
+        capture_output: bool = True,
+        discard_stdout: bool = False,
+    ) -> CommandResult:
+        del argv, env, timeout, capture_output, discard_stdout
+        return CommandResult(returncode=0, stdout="", stderr="")
+
+
+def _seed_profile(tmp_path: Path) -> tuple[ProfileStore, Profile]:
+    store = ProfileStore(GcmPaths(tmp_path / "gcm", tmp_path / "gcloud"))
+    wif = tmp_path / "wif-thp.json"
+    wif.write_text(
+        json.dumps(
+            {
+                "type": "external_account_authorized_user_login_config",
+                "universe_domain": "s3nsapis.fr",
+                "token_url": "https://sts.s3nsapis.fr/v1/oauthtoken",
+            }
+        ),
+        encoding="utf-8",
+    )
+    p = Profile(
+        name="thp",
+        gcloud_config="s3ns-thp",
+        universe_domain="s3nsapis.fr",
+        project_prefix="s3ns",
+        auth_mode=AuthMode.WIF,
+        project="s3ns:thp-admin-tools",
+        wif_login_config=str(wif),
+        account="principal://iam.googleapis.com/locations/global/workforcePools/p/subject/u",
+    )
+    store.upsert(p)
+    return store, p
+
+
+def test_collect_status_and_json_never_leak_secrets(tmp_path: Path) -> None:
+    store, p = _seed_profile(tmp_path)
+    gcloud_dir = store.paths.gcloud_config_dir
+    gcloud_dir.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(gcloud_dir / "credentials.db") as con:
+        con.execute("CREATE TABLE credentials (account_id TEXT PRIMARY KEY, value BLOB)")
+        con.execute(
+            "INSERT INTO credentials VALUES (?, ?)", (f"{p.account}#s3nsapis.fr", b"SECRET_BLOB")
+        )
+    with sqlite3.connect(gcloud_dir / "access_tokens.db") as con:
+        con.execute(
+            "CREATE TABLE access_tokens "
+            "(account_id TEXT PRIMARY KEY, access_token TEXT, token_expiry TIMESTAMP)"
+        )
+        con.execute(
+            "INSERT INTO access_tokens VALUES (?, ?, ?)",
+            (f"{p.account}#s3nsapis.fr", "ya29.SECRET_TOKEN", "2026-12-08 12:00:00"),
+        )
+
+    adc_file = store.adc_file_for("thp")
+    adc_file.parent.mkdir(parents=True, exist_ok=True)
+    adc_file.write_text('{"refresh_token":"SECRET_RT"}', encoding="utf-8")
+    os.chmod(adc_file, 0o600)
+
+    adapter = GcloudAdapter(store=store, runner=FakeRunner())
+    rows = collect_status(
+        store,
+        adapter,
+        live=True,
+        environ={"CLOUDSDK_ACTIVE_CONFIG_NAME": "s3ns-thp"},
+    )
+    assert len(rows) == 1
+    assert rows[0]["cli_cached"] is True
+    assert rows[0]["adc_present"] is True
+    assert rows[0]["cli_live_valid"] is True
+    assert rows[0]["adc_live_valid"] is True
+
+    rendered = format_status_json(rows) + "\n" + format_status_table(rows)
+    assert "SECRET_BLOB" not in rendered
+    assert "SECRET_TOKEN" not in rendered
+    assert "SECRET_RT" not in rendered
+
+
+def test_run_doctor_detects_shadowing_empty_ud_split_brain_and_perms(tmp_path: Path) -> None:
+    store, _ = _seed_profile(tmp_path)
+    adc_file = store.adc_file_for("thp")
+    adc_file.parent.mkdir(parents=True, exist_ok=True)
+    adc_file.write_text("{}", encoding="utf-8")
+    os.chmod(adc_file, 0o644)  # weak perms!
+
+    findings = run_doctor(
+        store,
+        environ={
+            "GOOGLE_CLOUD_UNIVERSE_DOMAIN": "",
+            "CLOUDSDK_CORE_UNIVERSE_DOMAIN": "googleapis.com",
+            "CLOUDSDK_CONFIG": str(tmp_path / "override"),
+            "GCM_PROFILE": "thp",
+            "GOOGLE_APPLICATION_CREDENTIALS": str(store.paths.global_adc_file),
+        },
+    )
+    codes = {f.code for f in findings}
+    assert "EMPTY_UNIVERSE_DOMAIN" in codes
+    assert "CLOUDSDK_SHADOWING" in codes
+    assert "ADC_SPLIT_BRAIN" in codes
+    assert "WEAK_PERMISSIONS" in codes
+    assert "MISSING_GCLOUD_CONFIG" in codes

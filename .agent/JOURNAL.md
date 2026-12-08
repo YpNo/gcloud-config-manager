@@ -15,3 +15,10 @@ Append-only, newest at the bottom. One entry per working session or task group.
 - Proof: `uv run ruff format --check .` (exit 0), `uv run ruff check .` (exit 0), `uv run mypy .` (exit 0, 13 source files), `uv run pytest -q` (exit 0, 83 passed).
 - Open: T04–T07 remaining (`shell.py`, `wizard.py`, `diagnostics.py`, `cli.py`, docs).
 - Next: implement T04 (`shell.py`) and T05 (`wizard.py`).
+
+## 2026-12-08 — Build T04–T06: shell switcher, onboarding wizard/importer, and diagnostics
+- Changed: implemented `shell.py` (T04), `wizard.py` (T05), and `diagnostics.py` (T06) with unit and negative tests (`test_shell.py`, `test_wizard.py`, `test_diagnostics.py`).
+- Why: deliver fail-closed per-shell env switching (`zsh`/`bash`/`fish`), interactive and flag-driven profile creation/import/removal, and split-brain/shadowing/permission diagnostics.
+- Proof: `uv run ruff format --check .` (exit 0), `uv run ruff check .` (exit 0), `uv run mypy .` (exit 0, 19 source files), `uv run pytest -q` (exit 0, 98 passed).
+- Open: T07 remaining (`cli.py`, `test_cli.py`, `README.md`, `CHANGELOG.md`, `LICENSE`, >=85% coverage gate).
+- Next: implement T07 via `python-builder`.
