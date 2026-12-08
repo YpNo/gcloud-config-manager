@@ -96,6 +96,7 @@ def test_quote_rejects_control_chars_hostile(bad: str) -> None:
 
 def test_render_shell_init_all_shells() -> None:
     zsh_init = render_shell_init(ShellKind.ZSH)
+    assert "unalias gsw gauth 2>/dev/null || true" in zsh_init
     assert "gsw()" in zsh_init
     assert "gauth()" in zsh_init
     assert "gcm_prompt_info()" in zsh_init

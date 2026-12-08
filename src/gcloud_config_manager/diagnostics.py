@@ -104,7 +104,7 @@ def format_status_table(rows: list[dict[str, object]]) -> str:
         "ADC",
         "EXPIRY(cache)",
     ]
-    lines = ["  ".join(headers)]
+    table: list[list[str]] = [headers]
     for r in rows:
         cli_state = (
             "valid"
@@ -124,19 +124,23 @@ def format_status_table(rows: list[dict[str, object]]) -> str:
                 else ("ok" if r["adc_present"] else "missing")
             )
         )
-        cols = [
-            str(r["profile"]),
-            str(r["universe_domain"]),
-            str(r["auth_mode"]),
-            str(r["project"]),
-            "*" if r["active_shell"] else "-",
-            "*" if r["active_global"] else "-",
-            cli_state,
-            adc_state,
-            str(r["cached_access_expiry"]),
-        ]
-        lines.append("  ".join(cols))
-    return "\n".join(lines)
+        table.append(
+            [
+                str(r["profile"]),
+                str(r["universe_domain"]),
+                str(r["auth_mode"]),
+                str(r["project"]),
+                "*" if r["active_shell"] else "-",
+                "*" if r["active_global"] else "-",
+                cli_state,
+                adc_state,
+                str(r["cached_access_expiry"]),
+            ]
+        )
+    widths = [max(len(row[i]) for row in table) for i in range(len(headers))]
+    return "\n".join(
+        "  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip() for row in table
+    )
 
 
 def _check_env_findings(
