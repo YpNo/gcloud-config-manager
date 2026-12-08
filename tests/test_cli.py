@@ -1,0 +1,265 @@
+"""End-to-end CLI tests for gcloud_config_manager.cli."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+import pytest
+
+from gcloud_config_manager.cli import main
+from gcloud_config_manager.gcloud import GcloudAdapter
+from gcloud_config_manager.models import AuthMode, Profile
+from gcloud_config_manager.ports import CommandResult
+from gcloud_config_manager.store import GcmPaths, ProfileStore, atomic_write_private
+
+
+class _FakeRunner:
+    def __init__(self, *, token_ok: bool = True, fail_cmd: str | None = None) -> None:
+        self.calls: list[list[str]] = []
+        self.token_ok = token_ok
+        self.fail_cmd = fail_cmd
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str] | None = None,
+        timeout: float = 30.0,
+        capture_output: bool = True,
+        discard_stdout: bool = False,
+    ) -> CommandResult:
+        _ = (env, timeout, capture_output, discard_stdout)
+        cmd = list(argv)
+        self.calls.append(cmd)
+        joined = " ".join(cmd)
+        if self.fail_cmd and self.fail_cmd in joined:
+            return CommandResult(returncode=1, stderr="simulated failure")
+        if "print-access-token" in cmd:
+            return CommandResult(returncode=0 if self.token_ok else 1)
+        return CommandResult(returncode=0)
+
+
+class _FakePrompter:
+    def __init__(
+        self,
+        asks: list[str] | None = None,
+        choices: list[int] | None = None,
+        confirms: list[bool] | None = None,
+    ) -> None:
+        self._asks = list(asks or [])
+        self._choices = list(choices or [])
+        self._confirms = list(confirms or [])
+
+    def ask(self, prompt: str, *, default: str | None = None) -> str:
+        _ = prompt
+        if self._asks:
+            val = self._asks.pop(0)
+            return val if val else (default or "")
+        return default or ""
+
+    def choose(self, prompt: str, options: Sequence[str], *, default_index: int = 0) -> int:
+        _ = (prompt, options)
+        return self._choices.pop(0) if self._choices else default_index
+
+    def confirm(self, prompt: str, *, default: bool = False) -> bool:
+        _ = prompt
+        return self._confirms.pop(0) if self._confirms else default
+
+
+def _make_env(
+    tmp_path: Path, *, token_ok: bool = True, fail_cmd: str | None = None
+) -> tuple[ProfileStore, GcloudAdapter, _FakeRunner]:
+    paths = GcmPaths(
+        gcm_config_dir=tmp_path / "gcm",
+        gcloud_config_dir=tmp_path / "gcloud",
+    )
+    store = ProfileStore(paths)
+    runner = _FakeRunner(token_ok=token_ok, fail_cmd=fail_cmd)
+    adapter = GcloudAdapter(store, runner=runner)
+    return store, adapter, runner
+
+
+def _seed_profile(store: ProfileStore, name: str = "work", *, with_adc: bool = True) -> Profile:
+    profile = Profile(
+        name=name,
+        gcloud_config=f"gcm-{name}",
+        universe_domain="googleapis.com",
+        project_prefix="",
+        auth_mode=AuthMode.CLASSIC,
+        project="proj-123",
+    )
+    store.upsert(profile)
+    cfg_file = store.paths.gcloud_config_dir / "configurations" / f"config_{profile.gcloud_config}"
+    atomic_write_private(cfg_file, "[core]\nuniverse_domain = googleapis.com\n")
+    if with_adc:
+        atomic_write_private(store.adc_file_for(name), '{"type": "authorized_user"}')
+    return profile
+
+
+def test_cli_shell_init_outputs_functions(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = main(["shell-init", "zsh", "--bin", "/usr/local/bin/gcm"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "function gsw {" in out
+    assert "/usr/local/bin/gcm" in out
+
+
+def test_cli_env_outputs_exports_and_warns_when_adc_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, _ = _make_env(tmp_path)
+    _seed_profile(store, "work", with_adc=False)
+
+    rc = main(["env", "work", "--shell", "bash"], store=store, adapter=adapter)
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "export CLOUDSDK_ACTIVE_CONFIG_NAME=gcm-work" in captured.out
+    assert "ADC file missing" in captured.err
+
+
+def test_cli_env_global_activates_global_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, runner = _make_env(tmp_path)
+    _seed_profile(store, "work", with_adc=True)
+
+    rc = main(["env", "work", "--global"], store=store, adapter=adapter)
+    assert rc == 0
+    _ = capsys.readouterr()
+    assert any(c[:4] == ["gcloud", "config", "configurations", "activate"] for c in runner.calls)
+    assert store.paths.global_adc_file.is_file()
+
+
+def test_cli_auth_runs_and_prints_summary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, runner = _make_env(tmp_path, token_ok=False)
+    _seed_profile(store, "work", with_adc=False)
+
+    rc = main(["auth", "work", "--force"], store=store, adapter=adapter)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "work" in out
+    assert any(c[:3] == ["gcloud", "auth", "login"] for c in runner.calls)
+
+
+def test_cli_create_flag_mode_creates_profile(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, _ = _make_env(tmp_path)
+
+    rc = main(
+        [
+            "create",
+            "--name",
+            "dev",
+            "--universe",
+            "gcp",
+            "--auth-mode",
+            "classic",
+            "--project",
+            "my-proj",
+            "--no-auth",
+        ],
+        store=store,
+        adapter=adapter,
+    )
+    assert rc == 0
+    assert "Created profile 'dev'" in capsys.readouterr().out
+    loaded = store.get("dev")
+    assert loaded.project == "my-proj"
+
+
+def test_cli_create_interactive_mode_uses_prompter(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, _ = _make_env(tmp_path)
+    prompter = _FakePrompter(
+        asks=["inter", "inter-cfg", "proj-i", "", "", "", ""],
+        choices=[0, 0],
+        confirms=[False],
+    )
+
+    rc = main(["create"], store=store, adapter=adapter, prompter=prompter)
+    assert rc == 0
+    assert "Created profile 'inter'" in capsys.readouterr().out
+    assert store.get("inter").gcloud_config == "inter-cfg"
+
+
+def test_cli_import_and_remove(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    store, adapter, _ = _make_env(tmp_path)
+    cfg = store.paths.gcloud_config_dir / "configurations" / "config_legacy"
+    atomic_write_private(
+        cfg, "[core]\nuniverse_domain = googleapis.com\nproject = my-legacy-proj\n"
+    )
+
+    rc_imp = main(["import"], store=store, adapter=adapter)
+    assert rc_imp == 0
+    assert "legacy" in capsys.readouterr().out
+
+    rc_rm = main(["remove", "legacy", "--delete-gcloud-config"], store=store, adapter=adapter)
+    assert rc_rm == 0
+    assert "Removed profile 'legacy'" in capsys.readouterr().out
+    assert "legacy" not in store.load()
+
+
+def test_cli_status_table_json_and_live(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    store, adapter, runner = _make_env(tmp_path, token_ok=True)
+    _seed_profile(store, "work", with_adc=True)
+
+    rc_table = main(["status"], store=store, adapter=adapter)
+    assert rc_table == 0
+    assert "PROFILE" in capsys.readouterr().out
+
+    rc_json = main(["status", "--json", "--live"], store=store, adapter=adapter)
+    assert rc_json == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload) == 1
+    assert payload[0]["cli_live_valid"] is True
+    assert payload[0]["adc_live_valid"] is True
+    assert any("print-access-token" in c for c in runner.calls)
+
+
+def test_cli_doctor_ok_and_error_exit_code(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CLOUDSDK_CONFIG", raising=False)
+    monkeypatch.delenv("CLOUDSDK_CORE_UNIVERSE_DOMAIN", raising=False)
+    monkeypatch.delenv("CLOUDSDK_CORE_PROJECT", raising=False)
+    monkeypatch.delenv("CLOUDSDK_CORE_ACCOUNT", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", raising=False)
+    monkeypatch.delenv("GCM_PROFILE", raising=False)
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+
+    store, adapter, _ = _make_env(tmp_path)
+    _seed_profile(store, "work", with_adc=True)
+
+    rc_ok = main(["doctor"], store=store, adapter=adapter)
+    assert rc_ok == 0
+    assert "OK: no issues found." in capsys.readouterr().out
+
+    cfg_file = store.paths.gcloud_config_dir / "configurations" / "config_gcm-work"
+    cfg_file.unlink()
+    rc_err = main(["doctor"], store=store, adapter=adapter)
+    assert rc_err == 1
+    assert "MISSING_GCLOUD_CONFIG" in capsys.readouterr().out
+
+
+def test_cli_hostile_input_returns_exit_code_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, _ = _make_env(tmp_path)
+    rc = main(["env", "../bad"], store=store, adapter=adapter)
+    assert rc == 2
+    assert "Error:" in capsys.readouterr().err
+
+
+def test_cli_missing_profile_returns_exit_code_1(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, _ = _make_env(tmp_path)
+    rc = main(["env", "nonexistent"], store=store, adapter=adapter)
+    assert rc == 1
+    assert "Error:" in capsys.readouterr().err
