@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import stat
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from gcloud_config_manager.gcloud import (
     scrubbed_gcloud_env,
 )
 from gcloud_config_manager.models import AuthMode, Profile
-from gcloud_config_manager.ports import CommandResult
+from gcloud_config_manager.ports import CommandResult, SubprocessRunner
 from gcloud_config_manager.store import GcmPaths, ProfileStore
 
 
@@ -224,3 +225,11 @@ def test_delete_named_config_calls_gcloud(tmp_path: Path) -> None:
     adapter = GcloudAdapter(store=store, runner=runner)
     with pytest.raises(GcloudError):
         adapter.delete_named_config("s3ns-thp")
+
+
+def test_subprocess_runner_wraps_oserror_and_timeout_in_gcloud_error() -> None:
+    runner = SubprocessRunner()
+    with pytest.raises(GcloudError, match="Command"):
+        runner.run(["nonexistent-gcm-binary-12345"])
+    with pytest.raises(GcloudError, match="Command"):
+        runner.run([sys.executable, "-c", "import time; time.sleep(1)"], timeout=0.05)

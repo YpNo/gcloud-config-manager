@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import secrets
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -184,22 +186,40 @@ class ProfileStore:
             raise StoreError(f"Profile {name!r} does not exist")
         return profiles[name]
 
+    @contextmanager
+    def _profile_lock(self) -> Iterator[None]:
+        lock_path = self.paths.gcm_config_dir / "profiles.toml.lock"
+        ensure_private_dir(lock_path.parent)
+        validate_safe_path(lock_path)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            os.chmod(lock_path, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
     def upsert(self, profile: Profile) -> None:
         """Insert or update ``profile`` in ``profiles.toml``."""
         validated = validate_profile(profile)
-        profiles = self.load()
-        profiles[validated.name] = validated
-        self.save(profiles)
+        with self._profile_lock():
+            profiles = self.load()
+            profiles[validated.name] = validated
+            self.save(profiles)
 
     def delete(self, name: str) -> Profile:
         """Remove ``name`` from ``profiles.toml`` and return it."""
         validate_profile_name(name)
-        profiles = self.load()
-        if name not in profiles:
-            raise StoreError(f"Profile {name!r} does not exist")
-        removed = profiles.pop(name)
-        self.save(profiles)
-        return removed
+        with self._profile_lock():
+            profiles = self.load()
+            if name not in profiles:
+                raise StoreError(f"Profile {name!r} does not exist")
+            removed = profiles.pop(name)
+            self.save(profiles)
+            return removed
 
     def adc_dir_for(self, name: str) -> Path:
         """Return the confined isolated ADC directory for ``name``."""

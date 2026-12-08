@@ -8,6 +8,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
+from gcloud_config_manager.errors import GcloudError
+
 
 @dataclass(frozen=True, slots=True)
 class CommandResult:
@@ -59,16 +61,20 @@ class SubprocessRunner:
         )
         stderr_target = subprocess.PIPE if capture_output else None
         merged_env = dict(env) if env is not None else dict(os.environ)
-        completed = subprocess.run(  # noqa: S603 - argv list with shell=False
-            list(argv),
-            shell=False,
-            check=False,
-            env=merged_env,
-            timeout=timeout,
-            text=True,
-            stdout=stdout_target,
-            stderr=stderr_target,
-        )
+        try:
+            completed = subprocess.run(  # noqa: S603 - argv list with shell=False
+                list(argv),
+                shell=False,
+                check=False,
+                env=merged_env,
+                timeout=timeout,
+                text=True,
+                stdout=stdout_target,
+                stderr=stderr_target,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            cmd_name = argv[0] if argv else "<empty>"
+            raise GcloudError(f"Command {cmd_name!r} failed: {exc}") from exc
         return CommandResult(
             returncode=completed.returncode,
             stdout="" if discard_stdout else (completed.stdout or ""),

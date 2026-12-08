@@ -362,7 +362,7 @@ def import_existing(store: ProfileStore, *, force: bool = False) -> ImportReport
     existing = store.load()
     for cfg_file in sorted(cfg_dir.glob("config_*")):
         gcloud_cfg = cfg_file.name.removeprefix("config_")
-        if gcloud_cfg == "default" or cfg_file.is_symlink():
+        if gcloud_cfg == "default" or cfg_file.is_symlink() or not cfg_file.is_file():
             continue
         name = gcloud_cfg.removeprefix("s3ns-")
         if name in existing and not force:
@@ -393,7 +393,11 @@ def _build_imported_profile(
     *,
     force: bool,
 ) -> Profile | None:
-    parser = _read_gcloud_ini(cfg_file)
+    try:
+        parser = _read_gcloud_ini(cfg_file)
+    except configparser.Error as exc:
+        report.warnings.append(f"{name}: malformed gcloud config ({exc})")
+        return None
     domain = (
         parser.get("core", "universe_domain", fallback="googleapis.com").strip() or "googleapis.com"
     )

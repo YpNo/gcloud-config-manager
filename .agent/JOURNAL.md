@@ -37,3 +37,11 @@ Append-only, newest at the bottom. One entry per working session or task group.
 - Open: trust root commit from owner terminal (`cobot-memory init --trust-root`); install `pip-audit` if offline advisory scanning is desired; add GitHub remote, push `main` and `feat/gcm-cli`, and open PR.
 - Next: push `main` and `feat/gcm-cli`, then open the PR; optionally run `/cobot:ship` for GitHub Actions CI.
 verified: tree 6984eb7d7153958a77188392952b410053c0901a · uv lock --check && uv sync --locked --offline && uv run ruff format --check . && uv run ruff check . && uv run mypy . && uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85
+
+## 2026-12-08 — Harden sweep hazards & verify dependency currency
+- Changed: wrapped `OSError`/`subprocess.TimeoutExpired` in `GcloudError` (`ports.py`), guarded `import_existing` against non-files and `configparser.Error` (`wizard.py`), added `fcntl.flock` locking around `ProfileStore.upsert`/`delete` (`store.py`), and added tests in `test_gcloud.py`, `test_wizard.py`, and `test_store.py`.
+- Why: resolve all 3 robustness hazards from `/cobot:security-sweep` and verify all dev dependencies are at latest stable with 0 known CVEs.
+- Proof: `uv lock --upgrade && uv sync --locked` (exit 0, `mypy 2.4.1`, `pytest 9.2.0`, `pytest-cov 7.1.0`, `ruff 0.17.6`, 0 outdated); `uv audit` (exit 0, 0 vulnerabilities in 15 packages); `uv run ruff format --check .` (exit 0); `uv run ruff check .` (exit 0); `uv run mypy .` (exit 0, 21 source files); `uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85` (exit 0, 113 passed, 91.54% coverage).
+- Open: push `feat/gcm-cli` to update PR #1.
+- Next: `git push` on `feat/gcm-cli`.
+verified: tree 2f28b7b60b19443e0cc5deaadec23611f3c3c46385363306b6f9428c6d908866 · uv lock --check && uv sync --locked --offline && uv run ruff format --check . && uv run ruff check . && uv run mypy . && uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85

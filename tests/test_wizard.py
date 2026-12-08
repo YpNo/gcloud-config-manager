@@ -261,3 +261,16 @@ def test_create_profile_with_wif_audience_generates_login_config(tmp_path: Path)
     assert any(
         c[:4] == ["gcloud", "iam", "workforce-pools", "create-login-config"] for c in runner.calls
     )
+
+
+def test_import_existing_skips_directories_and_malformed_ini(tmp_path: Path) -> None:
+    gcloud_dir = tmp_path / "gcloud"
+    cfg_dir = gcloud_dir / "configurations"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "config_s3ns-dir").mkdir()
+    (cfg_dir / "config_s3ns-bad").write_text("not-an-ini-section\n", encoding="utf-8")
+
+    store = ProfileStore(GcmPaths(tmp_path / "gcm", gcloud_dir))
+    report = import_existing(store)
+    assert report.imported == []
+    assert any("bad" in w for w in report.warnings)

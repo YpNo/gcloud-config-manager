@@ -129,3 +129,6 @@ def test_store_adc_paths_and_delete(tmp_path: Path) -> None:
     assert store.load() == {}
     with pytest.raises(StoreError):
         store.get("io")
+    lock_file = store.paths.gcm_config_dir / "profiles.toml.lock"
+    assert lock_file.is_file()
+    assert stat.S_IMODE(lock_file.stat().st_mode) == 0o600
