@@ -65,7 +65,7 @@ Deliver `gcm`, a zero-runtime-dependency Python CLI and lightweight shell hook (
 | T02 | Add `validation.py` + `store.py` (all-field allowlists, `O_NOFOLLOW` confinement, `urlparse` WIF JSON schema check, atomic `0600` TOML store) + unit/negative tests `tests/{test_validation.py,test_store.py}` | a | paths/deserialisation | T01 | [x] |
 | T03 | Add `ports.py` + `gcloud.py` (scrubbed-env subprocess runner, read-only SQLite metadata reader, `DEVNULL` liveness check, isolated `CLOUDSDK_CONFIG` ADC login & `set-quota-project`, `--global` activation helper) + `tests/test_gcloud.py` | a | auth/secrets/subprocess | T02 | [x] |
 | T04 | Add `shell.py` (`gcm env`, `gcm shell-init` for `zsh`/`bash`/`fish`, dedicated `fish` escaper, fail-closed ADC env, explicit `unset`, `--global` wiring) + `tests/test_shell.py` | b | auth/shell-injection | T03 | [x] |
-| T05 | Add `wizard.py` (`gcm create` interactive + flags, `gcm import [--force]`, `gcm remove [--delete-gcloud-config]`) + `tests/test_wizard.py` | a | auth | T03 | [ ] |
+| T05 | Add `wizard.py` (`gcm create` interactive + flags, `gcm import [--force]`, `gcm remove [--delete-gcloud-config]`) + `tests/test_wizard.py` | a | auth | T03 | [x] |
 | T06 | Add `diagnostics.py` (`gcm status [--json|--live]`, `gcm doctor` split-brain/shadowing/perms/universe checks) + `tests/test_diagnostics.py` | b | secrets | T03, T04 | [ ] |
 | T07 | Add `cli.py` + `tests/test_cli.py`, `README.md`, `CHANGELOG.md`, `LICENSE`; run full `ruff`, `mypy`, `pytest --cov=gcloud_config_manager --cov-fail-under=85` | a | — | T04, T05, T06 | [ ] |
 
