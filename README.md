@@ -39,7 +39,7 @@ uv tool install .
 Enable shell helpers (`gsw`, `gauth`, `gcm_prompt_info`) in `~/.zshrc` or `~/.bashrc`:
 
 ```bash
-eval "$(gcm shell-init zsh)"
+eval "$(command gcm shell-init zsh)"
 ```
 
 For `fish` (`~/.config/fish/config.fish`):

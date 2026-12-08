@@ -105,7 +105,7 @@ def render_shell_init(shell: ShellKind, gcm_bin: str = "gcm") -> str:
     quoted_bin = quote_posix(gcm_bin)
     shell_flag = shell.value
     return (
-        f"unalias gsw gauth 2>/dev/null || true\n\n"
+        f"unalias gcm gsw gauth 2>/dev/null || true\n\n"
         f"function gsw {{\n"
         f"  local out\n"
         f'  out="$(command {quoted_bin} env --shell {shell_flag} "$@")" || return $?\n'
