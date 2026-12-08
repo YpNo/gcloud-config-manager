@@ -124,6 +124,8 @@ class GcloudAdapter:
             return False
         extra = {
             "GOOGLE_APPLICATION_CREDENTIALS": str(target),
+            "CLOUDSDK_ACTIVE_CONFIG_NAME": profile.gcloud_config,
+            "CLOUDSDK_CORE_UNIVERSE_DOMAIN": profile.universe_domain,
             **_universe_env(profile.universe_domain),
         }
         res = self.runner.run(
