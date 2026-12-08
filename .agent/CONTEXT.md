@@ -27,7 +27,8 @@ runs: host
 | format | `uv run ruff format --check .` | exit 0 | 2026-12-08 |
 | lint | `uv run ruff check .` | exit 0 | 2026-12-08 |
 | type check | `uv run mypy .` | exit 0 | 2026-12-08 |
-| test (all) | `uv run pytest -q` | exit 0 (17 passed) | 2026-12-08 |
+| test (all) | `uv run pytest -q` | exit 0 (109 passed) | 2026-12-08 |
+| coverage | `uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85` | exit 0 (89.52%) | 2026-12-08 |
 
 ## Constraints
 

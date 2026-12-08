@@ -22,3 +22,10 @@ Append-only, newest at the bottom. One entry per working session or task group.
 - Proof: `uv run ruff format --check .` (exit 0), `uv run ruff check .` (exit 0), `uv run mypy .` (exit 0, 19 source files), `uv run pytest -q` (exit 0, 98 passed).
 - Open: T07 remaining (`cli.py`, `test_cli.py`, `README.md`, `CHANGELOG.md`, `LICENSE`, >=85% coverage gate).
 - Next: implement T07 via `python-builder`.
+
+## 2026-12-08 — Build T07: CLI entrypoint, end-to-end tests, and documentation
+- Changed: added `src/gcloud_config_manager/cli.py`, `tests/test_cli.py`, `README.md`, `CHANGELOG.md`, and `LICENSE` (Apache-2.0); ticked all tasks `T01`–`T07` in `.agent/specs/gcm-cli.md`.
+- Why: complete the v1 `gcm` CLI delivery and verify all stories against the >85% coverage gate.
+- Proof: `uv run ruff format --check .` (exit 0, 27 files), `uv run ruff check .` (exit 0), `uv run mypy .` (exit 0, 21 source files), `uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85` (exit 0, 109 passed, 89.52% coverage).
+- Open: none.
+- Next: run `/cobot:wrap` to converge, run final reviews, and prepare the PR.

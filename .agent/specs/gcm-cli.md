@@ -67,7 +67,7 @@ Deliver `gcm`, a zero-runtime-dependency Python CLI and lightweight shell hook (
 | T04 | Add `shell.py` (`gcm env`, `gcm shell-init` for `zsh`/`bash`/`fish`, dedicated `fish` escaper, fail-closed ADC env, explicit `unset`, `--global` wiring) + `tests/test_shell.py` | b | auth/shell-injection | T03 | [x] |
 | T05 | Add `wizard.py` (`gcm create` interactive + flags, `gcm import [--force]`, `gcm remove [--delete-gcloud-config]`) + `tests/test_wizard.py` | a | auth | T03 | [x] |
 | T06 | Add `diagnostics.py` (`gcm status [--json|--live]`, `gcm doctor` split-brain/shadowing/perms/universe checks) + `tests/test_diagnostics.py` | b | secrets | T03, T04 | [x] |
-| T07 | Add `cli.py` + `tests/test_cli.py`, `README.md`, `CHANGELOG.md`, `LICENSE`; run full `ruff`, `mypy`, `pytest --cov=gcloud_config_manager --cov-fail-under=85` | a | — | T04, T05, T06 | [ ] |
+| T07 | Add `cli.py` + `tests/test_cli.py`, `README.md`, `CHANGELOG.md`, `LICENSE`; run full `ruff`, `mypy`, `pytest --cov=gcloud_config_manager --cov-fail-under=85` | a | — | T04, T05, T06 | [x] |
 
 ## Trade-offs
 
