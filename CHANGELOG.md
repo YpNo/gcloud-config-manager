@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-08
+
+### Fixed
+- Scope `is_adc_token_valid` (`gcm status --live` / `gcm auth`) to the target profile's `CLOUDSDK_ACTIVE_CONFIG_NAME` and `CLOUDSDK_CORE_UNIVERSE_DOMAIN`, preventing false `expired` ADC status on public GCP (`googleapis.com`) when the global `active_config` points to a sovereign universe.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added
