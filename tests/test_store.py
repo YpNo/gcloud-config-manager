@@ -78,10 +78,34 @@ def test_store_load_rejects_symlink_and_hostile_toml(tmp_path: Path) -> None:
         'universe_domain = "s3nsapis.fr"\n'
         'project_prefix = "s3ns"\n'
         'auth_mode = "wif"\n'
+        'user_project_override = "false"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(StoreError):
+        store.load()
+
+    store.paths.profiles_file.write_text(
+        '[profiles."thp"]\n'
+        'gcloud_config = "s3ns-thp"\n'
+        'universe_domain = "s3nsapis.fr"\n'
+        'project_prefix = "s3ns"\n'
+        'auth_mode = "wif"\n'
         'project = "--flag-injection"\n',
         encoding="utf-8",
     )
     with pytest.raises(ValidationError):
+        store.load()
+
+    store.paths.profiles_file.write_text(
+        '[profiles."thp"]\n'
+        'gcloud_config = "s3ns-thp"\n'
+        'universe_domain = "s3nsapis.fr"\n'
+        'project_prefix = "s3ns"\n'
+        'auth_mode = "wif"\n'
+        'user_project_override = "false"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(StoreError):
         store.load()
 
 

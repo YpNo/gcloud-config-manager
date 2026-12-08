@@ -16,6 +16,7 @@ from gcloud_config_manager.validation import (
     read_no_symlink,
     validate_gcloud_config_name,
     validate_profile,
+    validate_wif_audience,
     validate_wif_login_config,
 )
 
@@ -288,12 +289,13 @@ class GcloudAdapter:
         universe_domain: str,
     ) -> None:
         """Generate a WIF login-config JSON file via ``gcloud iam workforce-pools``."""
+        validated_audience = validate_wif_audience(audience)
         argv = [
             "gcloud",
             "iam",
             "workforce-pools",
             "create-login-config",
-            audience,
+            validated_audience,
             "--output-file",
             str(output_file),
         ]

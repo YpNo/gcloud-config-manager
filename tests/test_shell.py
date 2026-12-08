@@ -104,3 +104,6 @@ def test_render_shell_init_all_shells() -> None:
     fish_init = render_shell_init(ShellKind.FISH)
     assert "function gsw" in fish_init
     assert "| source" in fish_init
+
+    with pytest.raises(ValidationError):
+        render_shell_init(ShellKind.ZSH, gcm_bin="gcm\nid")

@@ -123,7 +123,7 @@ def _parse_profile_entry(name: str, raw: Any) -> Profile:
             project=_opt_str(raw.get("project")),
             quota_project=_opt_str(raw.get("quota_project")),
             billing_project=_opt_str(raw.get("billing_project")),
-            user_project_override=bool(raw.get("user_project_override", False)),
+            user_project_override=_opt_bool(raw.get("user_project_override", False)),
             region=_opt_str(raw.get("region")),
             zone=_opt_str(raw.get("zone")),
             wif_login_config=_opt_str(raw.get("wif_login_config")),
@@ -139,6 +139,12 @@ def _opt_str(value: Any) -> str | None:
         return None
     if not isinstance(value, str):
         raise ValueError(f"Expected string, got {type(value).__name__}")
+    return value
+
+
+def _opt_bool(value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"Expected boolean, got {type(value).__name__}")
     return value
 
 

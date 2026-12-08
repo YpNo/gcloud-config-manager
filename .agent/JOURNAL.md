@@ -29,3 +29,11 @@ Append-only, newest at the bottom. One entry per working session or task group.
 - Proof: `uv run ruff format --check .` (exit 0, 27 files), `uv run ruff check .` (exit 0), `uv run mypy .` (exit 0, 21 source files), `uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85` (exit 0, 109 passed, 89.52% coverage).
 - Open: none.
 - Next: run `/cobot:wrap` to converge, run final reviews, and prepare the PR.
+
+## 2026-12-08 — Wrap gcm-cli: converge, review fan-out, and final verification
+- Changed: folded all `challenger` (code review) and `auditor` (security audit) findings — added `validate_wif_audience`, constrained `auth_url` on custom universes, switched `ConfigParser` to `interpolation=None`, enforced strict bool in TOML loader, removed unused `TokenStatus`/`ProfileStatus`/`Clock`/`SystemClock`, decomposed oversized functions in `wizard.py` and `diagnostics.py`, updated `--universe` CLI help, and added negative tests.
+- Why: close the `gcm-cli` spec with full story convergence, clean security/code reviews, and >90% test coverage.
+- Proof: `uv lock --check && uv sync --locked --offline` (exit 0), `uv run ruff format --check .` (exit 0, 27 files), `uv run ruff check .` (exit 0), `uv run mypy .` (exit 0, 21 source files), `uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85` (exit 0, 111 passed, 90.93% coverage); `cobot-deps check --fresh` (`0 of 0 behind`, `pip-audit not installed`); `challenger` + `auditor` clean after fold; domain consultants `not run` (none applicable).
+- Open: trust root commit from owner terminal (`cobot-memory init --trust-root`); install `pip-audit` if offline advisory scanning is desired; add GitHub remote, push `main` and `feat/gcm-cli`, and open PR.
+- Next: push `main` and `feat/gcm-cli`, then open the PR; optionally run `/cobot:ship` for GitHub Actions CI.
+verified: tree 6984eb7d7153958a77188392952b410053c0901a · uv lock --check && uv sync --locked --offline && uv run ruff format --check . && uv run ruff check . && uv run mypy . && uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85

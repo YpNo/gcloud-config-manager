@@ -48,25 +48,3 @@ class Profile:
     zone: str | None = None
     wif_login_config: str | None = None
     account: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class TokenStatus:
-    """Diagnostic status of an active credential or token."""
-
-    valid: bool
-    expires_at: str | None = None
-    account: str | None = None
-    detail: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class ProfileStatus:
-    """Diagnostic snapshot of a managed profile against gcloud and ADC state."""
-
-    profile_name: str
-    gcloud_config: str
-    active_in_gcloud: bool
-    adc_configured: bool
-    token_status: TokenStatus | None = None
-    drift_warnings: tuple[str, ...] = ()

@@ -221,3 +221,43 @@ def test_remove_profile_deletes_adc_and_keeps_gcloud_config_by_default(tmp_path:
     runner.calls.clear()
     remove_profile(store, adapter, "io", delete_gcloud_config=True)
     assert runner.calls == [["gcloud", "config", "configurations", "delete", "s3ns-io", "--quiet"]]
+
+
+def test_create_profile_with_wif_audience_generates_login_config(tmp_path: Path) -> None:
+    store = ProfileStore(GcmPaths(tmp_path / "gcm", tmp_path / "gcloud"))
+
+    class WifGenRunner(FakeRunner):
+        def run(
+            self,
+            argv: Sequence[str],
+            *,
+            env: Mapping[str, str] | None = None,
+            timeout: float = 30.0,
+            capture_output: bool = True,
+            discard_stdout: bool = False,
+        ) -> CommandResult:
+            res = super().run(
+                argv,
+                env=env,
+                timeout=timeout,
+                capture_output=capture_output,
+                discard_stdout=discard_stdout,
+            )
+            if argv[:4] == ["gcloud", "iam", "workforce-pools", "create-login-config"]:
+                out_idx = list(argv).index("--output-file") + 1
+                _write_wif_json(Path(argv[out_idx]), universe="s3nsapis.fr")
+            return res
+
+    runner = WifGenRunner()
+    adapter = GcloudAdapter(store=store, runner=runner)
+    req = CreateRequest(
+        name="thp",
+        universe="s3ns",
+        auth_mode=AuthMode.WIF,
+        wif_audience="locations/global/workforcePools/pool-1/providers/saml",
+    )
+    profile = create_profile(store, adapter, FakePrompter([], [], []), request=req)
+    assert profile.wif_login_config == str(tmp_path / "gcloud" / "wif-login-thp.json")
+    assert any(
+        c[:4] == ["gcloud", "iam", "workforce-pools", "create-login-config"] for c in runner.calls
+    )

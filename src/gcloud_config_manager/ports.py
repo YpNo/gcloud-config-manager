@@ -6,7 +6,6 @@ import os
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Protocol
 
 
@@ -43,12 +42,6 @@ class Prompter(Protocol):
     def confirm(self, prompt: str, *, default: bool = False) -> bool: ...
 
 
-class Clock(Protocol):
-    """Port for current UTC time."""
-
-    def now(self) -> datetime: ...
-
-
 class SubprocessRunner:
     """Concrete ``CommandRunner`` executing argv lists with ``shell=False``."""
 
@@ -81,10 +74,3 @@ class SubprocessRunner:
             stdout="" if discard_stdout else (completed.stdout or ""),
             stderr=completed.stderr or "",
         )
-
-
-class SystemClock:
-    """Concrete ``Clock`` returning UTC timestamps."""
-
-    def now(self) -> datetime:
-        return datetime.now(UTC)

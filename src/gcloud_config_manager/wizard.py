@@ -22,6 +22,7 @@ from gcloud_config_manager.validation import (
     validate_profile_name,
     validate_project_prefix,
     validate_universe_domain,
+    validate_wif_audience,
     validate_wif_login_config,
 )
 
@@ -140,6 +141,20 @@ def _resolve_auth_mode(
     return AuthMode.CLASSIC if idx == 0 else AuthMode.WIF
 
 
+def _generate_and_validate_wif(
+    audience: str,
+    output_file: Path,
+    universe_domain: str,
+    web_domain: str | None,
+    adapter: GcloudAdapter,
+) -> str:
+    validated_audience = validate_wif_audience(audience)
+    ensure_private_dir(output_file.parent)
+    adapter.create_wif_login_config(validated_audience, output_file, universe_domain)
+    validate_wif_login_config(output_file, universe_domain, allowed_web_domain=web_domain)
+    return str(output_file)
+
+
 def _resolve_wif_config(
     name: str,
     universe_domain: str,
@@ -156,10 +171,9 @@ def _resolve_wif_config(
 
     default_out = store.paths.gcloud_config_dir / f"wif-login-{name}.json"
     if req.wif_audience:
-        ensure_private_dir(default_out.parent)
-        adapter.create_wif_login_config(req.wif_audience, default_out, universe_domain)
-        validate_wif_login_config(default_out, universe_domain, allowed_web_domain=web_domain)
-        return str(default_out)
+        return _generate_and_validate_wif(
+            req.wif_audience, default_out, universe_domain, web_domain, adapter
+        )
 
     idx = prompter.choose(
         "How do you want to configure WIF login-config?",
@@ -170,18 +184,14 @@ def _resolve_wif_config(
         default_index=0,
     )
     if idx == 0:
-        raw_path = prompter.ask("Path to WIF login-config JSON")
-        wif_path = Path(raw_path).expanduser()
+        wif_path = Path(prompter.ask("Path to WIF login-config JSON")).expanduser()
         validate_wif_login_config(wif_path, universe_domain, allowed_web_domain=web_domain)
         return str(wif_path)
 
     audience = prompter.ask(
         "Workforce pool provider audience (locations/global/workforcePools/...)"
     )
-    ensure_private_dir(default_out.parent)
-    adapter.create_wif_login_config(audience, default_out, universe_domain)
-    validate_wif_login_config(default_out, universe_domain, allowed_web_domain=web_domain)
-    return str(default_out)
+    return _generate_and_validate_wif(audience, default_out, universe_domain, web_domain, adapter)
 
 
 def _opt_ask(
@@ -200,35 +210,13 @@ def _opt_ask(
     return ans or None
 
 
-def create_profile(
-    store: ProfileStore,
-    adapter: GcloudAdapter,
+def _collect_optional_fields(
+    req: CreateRequest,
+    domain: str,
     prompter: Prompter,
-    request: CreateRequest | None = None,
-) -> Profile:
-    """Create a managed profile + gcloud named config and optionally authenticate."""
-    req = request or CreateRequest()
-    interactive = request is None
-    name = validate_profile_name(req.name or prompter.ask("Profile name (e.g. thp, io)"))
-    domain, prefix, web_domain, requires_wif = _resolve_universe(req, prompter)
-    auth_mode = _resolve_auth_mode(req, prompter, requires_wif)
-
-    default_cfg = f"s3ns-{name}" if prefix == "s3ns" else name
-    gcloud_cfg = validate_gcloud_config_name(
-        req.gcloud_config
-        or (
-            prompter.ask("gcloud configuration name", default=default_cfg)
-            if interactive
-            else default_cfg
-        )
-    )
-
-    wif_path = (
-        _resolve_wif_config(name, domain, web_domain, req, store, adapter, prompter)
-        if auth_mode == AuthMode.WIF
-        else None
-    )
-
+    *,
+    interactive: bool,
+) -> dict[str, str | bool | None]:
     project = _opt_ask(
         req.project, prompter, "Default project ID (optional)", interactive=interactive
     )
@@ -254,7 +242,6 @@ def create_profile(
             else bool(billing_project)
         )
     )
-
     def_region, def_zone = _DEFAULT_REGIONS.get(domain, ("", ""))
     region = _opt_ask(
         req.region,
@@ -270,26 +257,24 @@ def create_profile(
         default=def_zone or None,
         interactive=interactive,
     )
+    return {
+        "project": project,
+        "quota_project": quota_project,
+        "billing_project": billing_project,
+        "user_project_override": user_override,
+        "region": region,
+        "zone": zone,
+    }
 
-    profile = validate_profile(
-        Profile(
-            name=name,
-            gcloud_config=gcloud_cfg,
-            universe_domain=domain,
-            project_prefix=prefix,
-            auth_mode=auth_mode,
-            project=project,
-            quota_project=quota_project,
-            billing_project=billing_project,
-            user_project_override=user_override,
-            region=region,
-            zone=zone,
-            wif_login_config=wif_path,
-        )
-    )
-    adapter.ensure_named_config(profile)
-    store.upsert(profile)
 
+def _maybe_authenticate(
+    req: CreateRequest,
+    profile: Profile,
+    adapter: GcloudAdapter,
+    prompter: Prompter,
+    *,
+    interactive: bool,
+) -> None:
     should_auth = (
         req.authenticate_now
         if req.authenticate_now is not None
@@ -301,6 +286,57 @@ def create_profile(
     )
     if should_auth:
         adapter.authenticate(profile)
+
+
+def create_profile(
+    store: ProfileStore,
+    adapter: GcloudAdapter,
+    prompter: Prompter,
+    request: CreateRequest | None = None,
+) -> Profile:
+    """Create a managed profile + gcloud named config and optionally authenticate."""
+    req = request or CreateRequest()
+    interactive = request is None
+    name = validate_profile_name(req.name or prompter.ask("Profile name (e.g. thp, io)"))
+    domain, prefix, web_domain, requires_wif = _resolve_universe(req, prompter)
+    auth_mode = _resolve_auth_mode(req, prompter, requires_wif)
+
+    default_cfg = f"s3ns-{name}" if prefix == "s3ns" else name
+    gcloud_cfg = validate_gcloud_config_name(
+        req.gcloud_config
+        or (
+            prompter.ask("gcloud configuration name", default=default_cfg)
+            if interactive
+            else default_cfg
+        )
+    )
+    wif_path = (
+        _resolve_wif_config(name, domain, web_domain, req, store, adapter, prompter)
+        if auth_mode == AuthMode.WIF
+        else None
+    )
+    opts = _collect_optional_fields(req, domain, prompter, interactive=interactive)
+    profile = validate_profile(
+        Profile(
+            name=name,
+            gcloud_config=gcloud_cfg,
+            universe_domain=domain,
+            project_prefix=prefix,
+            auth_mode=auth_mode,
+            project=opts["project"] if isinstance(opts["project"], str) else None,
+            quota_project=opts["quota_project"] if isinstance(opts["quota_project"], str) else None,
+            billing_project=(
+                opts["billing_project"] if isinstance(opts["billing_project"], str) else None
+            ),
+            user_project_override=bool(opts["user_project_override"]),
+            region=opts["region"] if isinstance(opts["region"], str) else None,
+            zone=opts["zone"] if isinstance(opts["zone"], str) else None,
+            wif_login_config=wif_path,
+        )
+    )
+    adapter.ensure_named_config(profile)
+    store.upsert(profile)
+    _maybe_authenticate(req, profile, adapter, prompter, interactive=interactive)
     return profile
 
 
@@ -342,6 +378,12 @@ def import_existing(store: ProfileStore, *, force: bool = False) -> ImportReport
     return report
 
 
+def _read_gcloud_ini(cfg_file: Path) -> configparser.ConfigParser:
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read_string(read_no_symlink(cfg_file))
+    return parser
+
+
 def _build_imported_profile(
     name: str,
     gcloud_cfg: str,
@@ -351,44 +393,38 @@ def _build_imported_profile(
     *,
     force: bool,
 ) -> Profile | None:
-    parser = configparser.ConfigParser()
-    parser.read_string(read_no_symlink(cfg_file))
+    parser = _read_gcloud_ini(cfg_file)
     domain = (
         parser.get("core", "universe_domain", fallback="googleapis.com").strip() or "googleapis.com"
     )
     preset = find_preset_by_domain(domain)
-    prefix = preset.project_prefix if preset else ""
-    web_domain = preset.web_domain if preset else None
-
     account = parser.get("core", "account", fallback=None)
     project = parser.get("core", "project", fallback=None)
-    region = parser.get("compute", "region", fallback=None)
-    zone = parser.get("compute", "zone", fallback=None)
-
     is_wif = domain != "googleapis.com" or (
         account is not None and account.startswith("principal://")
     )
-    auth_mode = AuthMode.WIF if is_wif else AuthMode.CLASSIC
     wif_path = (
-        _find_wif_file(store.paths.gcloud_config_dir, name, domain, web_domain) if is_wif else None
+        _find_wif_file(
+            store.paths.gcloud_config_dir, name, domain, preset.web_domain if preset else None
+        )
+        if is_wif
+        else None
     )
     if is_wif and wif_path is None:
         report.warnings.append(
             f"{name}: no valid WIF login-config JSON found in {store.paths.gcloud_config_dir}"
         )
-
-    quota_project = _migrate_adc_file(name, store, report, force=force) or project
     return validate_profile(
         Profile(
             name=name,
             gcloud_config=gcloud_cfg,
             universe_domain=domain,
-            project_prefix=prefix,
-            auth_mode=auth_mode,
+            project_prefix=preset.project_prefix if preset else "",
+            auth_mode=AuthMode.WIF if is_wif else AuthMode.CLASSIC,
             project=project,
-            quota_project=quota_project,
-            region=region,
-            zone=zone,
+            quota_project=_migrate_adc_file(name, store, report, force=force) or project,
+            region=parser.get("compute", "region", fallback=None),
+            zone=parser.get("compute", "zone", fallback=None),
             wif_login_config=wif_path,
             account=account,
         )

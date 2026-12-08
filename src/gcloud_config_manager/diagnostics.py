@@ -89,6 +89,32 @@ def format_status_json(rows: list[dict[str, object]]) -> str:
     return json.dumps(rows, indent=2)
 
 
+def _format_status_row(row: dict[str, object]) -> list[str]:
+    cli_live = row.get("cli_live_valid")
+    cli_state = (
+        "valid"
+        if cli_live is True
+        else ("expired" if cli_live is False else ("cached" if row["cli_cached"] else "none"))
+    )
+    adc_live = row.get("adc_live_valid")
+    adc_state = (
+        "valid"
+        if adc_live is True
+        else ("expired" if adc_live is False else ("ok" if row["adc_present"] else "missing"))
+    )
+    return [
+        str(row["profile"]),
+        str(row["universe_domain"]),
+        str(row["auth_mode"]),
+        str(row["project"]),
+        "*" if row["active_shell"] else "-",
+        "*" if row["active_global"] else "-",
+        cli_state,
+        adc_state,
+        str(row["cached_access_expiry"]),
+    ]
+
+
 def format_status_table(rows: list[dict[str, object]]) -> str:
     """Render status rows as a compact aligned table."""
     if not rows:
@@ -104,39 +130,7 @@ def format_status_table(rows: list[dict[str, object]]) -> str:
         "ADC",
         "EXPIRY(cache)",
     ]
-    table: list[list[str]] = [headers]
-    for r in rows:
-        cli_state = (
-            "valid"
-            if r.get("cli_live_valid") is True
-            else (
-                "expired"
-                if r.get("cli_live_valid") is False
-                else ("cached" if r["cli_cached"] else "none")
-            )
-        )
-        adc_state = (
-            "valid"
-            if r.get("adc_live_valid") is True
-            else (
-                "expired"
-                if r.get("adc_live_valid") is False
-                else ("ok" if r["adc_present"] else "missing")
-            )
-        )
-        table.append(
-            [
-                str(r["profile"]),
-                str(r["universe_domain"]),
-                str(r["auth_mode"]),
-                str(r["project"]),
-                "*" if r["active_shell"] else "-",
-                "*" if r["active_global"] else "-",
-                cli_state,
-                adc_state,
-                str(r["cached_access_expiry"]),
-            ]
-        )
+    table = [headers, *(_format_status_row(r) for r in rows)]
     widths = [max(len(row[i]) for row in table) for i in range(len(headers))]
     return "\n".join(
         "  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip() for row in table
@@ -199,56 +193,59 @@ def _check_file_mode(path: Path, expected_mode: int, label: str) -> DoctorFindin
     return None
 
 
-def _check_profile_findings(store: ProfileStore, profile: Profile) -> list[DoctorFinding]:
-    findings: list[DoctorFinding] = []
-    adc_file = store.adc_file_for(profile.name)
-    if perm := _check_file_mode(adc_file, 0o600, f"ADC for {profile.name}"):
-        findings.append(perm)
-
+def _check_gcloud_config(store: ProfileStore, profile: Profile) -> list[DoctorFinding]:
     cfg_file = store.paths.gcloud_config_dir / "configurations" / f"config_{profile.gcloud_config}"
     if not cfg_file.is_file() or cfg_file.is_symlink():
-        findings.append(
+        return [
             DoctorFinding(
                 "error",
                 "MISSING_GCLOUD_CONFIG",
                 f"gcloud config {cfg_file} is missing for profile {profile.name!r}.",
             )
-        )
-    else:
-        parser = configparser.ConfigParser()
-        parser.read_string(read_no_symlink(cfg_file))
-        cfg_ud = (
-            parser.get("core", "universe_domain", fallback="googleapis.com").strip()
-            or "googleapis.com"
-        )
-        if cfg_ud != profile.universe_domain:
-            findings.append(
-                DoctorFinding(
-                    "error",
-                    "UNIVERSE_MISMATCH",
-                    f"{profile.name!r} expects {profile.universe_domain!r}, config has {cfg_ud!r}.",
-                )
+        ]
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read_string(read_no_symlink(cfg_file))
+    cfg_ud = (
+        parser.get("core", "universe_domain", fallback="googleapis.com").strip() or "googleapis.com"
+    )
+    if cfg_ud != profile.universe_domain:
+        return [
+            DoctorFinding(
+                "error",
+                "UNIVERSE_MISMATCH",
+                f"{profile.name!r} expects {profile.universe_domain!r}, config has {cfg_ud!r}.",
             )
+        ]
+    return []
 
-    if profile.auth_mode == AuthMode.WIF:
-        if not profile.wif_login_config:
-            findings.append(
-                DoctorFinding(
-                    "error", "MISSING_WIF_CONFIG", f"{profile.name}: wif_login_config not set."
-                )
+
+def _check_wif_config(profile: Profile) -> list[DoctorFinding]:
+    if profile.auth_mode != AuthMode.WIF:
+        return []
+    if not profile.wif_login_config:
+        return [
+            DoctorFinding(
+                "error", "MISSING_WIF_CONFIG", f"{profile.name}: wif_login_config not set."
             )
-        else:
-            preset = find_preset_by_domain(profile.universe_domain)
-            try:
-                validate_wif_login_config(
-                    Path(profile.wif_login_config),
-                    profile.universe_domain,
-                    allowed_web_domain=preset.web_domain if preset else None,
-                )
-            except WifConfigError as exc:
-                findings.append(
-                    DoctorFinding("error", "INVALID_WIF_CONFIG", f"{profile.name}: {exc}")
-                )
+        ]
+    preset = find_preset_by_domain(profile.universe_domain)
+    try:
+        validate_wif_login_config(
+            Path(profile.wif_login_config),
+            profile.universe_domain,
+            allowed_web_domain=preset.web_domain if preset else None,
+        )
+    except WifConfigError as exc:
+        return [DoctorFinding("error", "INVALID_WIF_CONFIG", f"{profile.name}: {exc}")]
+    return []
+
+
+def _check_profile_findings(store: ProfileStore, profile: Profile) -> list[DoctorFinding]:
+    findings: list[DoctorFinding] = []
+    if perm := _check_file_mode(store.adc_file_for(profile.name), 0o600, f"ADC for {profile.name}"):
+        findings.append(perm)
+    findings.extend(_check_gcloud_config(store, profile))
+    findings.extend(_check_wif_config(profile))
     return findings
 
 

@@ -22,6 +22,9 @@ _PROJECT_ID_RE = re.compile(r"^([a-z0-9][a-z0-9.-]{0,63}:)?[a-z][a-z0-9-]{3,62}$
 _REGION_RE = re.compile(r"^[a-z]+-[a-z0-9-]+$")
 _ZONE_RE = re.compile(r"^[a-z]+-[a-z0-9-]+-[a-z]$")
 _ACCOUNT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@:/+#-]{0,255}$")
+_WIF_AUDIENCE_RE = re.compile(
+    r"^(//iam\.googleapis\.com/)?locations/[a-z0-9-]+/workforcePools/[a-zA-Z0-9._-]+/providers/[a-zA-Z0-9._-]+$"
+)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 _WIF_TYPE = "external_account_authorized_user_login_config"
@@ -87,6 +90,11 @@ def validate_zone(zone: str) -> str:
 def validate_account(account: str) -> str:
     """Validate a gcloud account or workforce principal string."""
     return _check_regex(account, _ACCOUNT_RE, "account")
+
+
+def validate_wif_audience(audience: str) -> str:
+    """Validate a Workforce Identity Federation provider audience resource name."""
+    return _check_regex(audience, _WIF_AUDIENCE_RE, "wif_audience")
 
 
 def validate_safe_path(path: Path, base: Path | None = None) -> Path:
@@ -200,10 +208,11 @@ def _validate_wif_universe_and_urls(
 
     if "auth_url" in data:
         auth_host = _validate_https_url(data["auth_url"], "auth_url")
-        if allowed_web_domain and not (
-            _host_matches_domain(auth_host, allowed_web_domain)
-            or _host_matches_domain(auth_host, expected_universe)
-        ):
-            raise WifConfigError(
-                f"WIF 'auth_url' host {auth_host!r} outside {allowed_web_domain!r}"
+        if expected_universe != "googleapis.com":
+            allowed = _host_matches_domain(auth_host, expected_universe) or (
+                allowed_web_domain is not None
+                and _host_matches_domain(auth_host, allowed_web_domain)
             )
+            if not allowed:
+                domain_label = allowed_web_domain or expected_universe
+                raise WifConfigError(f"WIF 'auth_url' host {auth_host!r} outside {domain_label!r}")

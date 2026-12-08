@@ -89,4 +89,14 @@ Folded objections:
 
 ## Converge
 
-pending
+All 7 stories verified on 2026-12-08 (`111 passed`, `90.93%` coverage):
+- Story 1 (`gcm create`): `uv run pytest tests/test_wizard.py -k create -q` — passed (2026-12-08)
+- Story 2 (`gcm import`): `uv run pytest tests/test_wizard.py -k import -q` — passed (2026-12-08)
+- Story 3 (`gsw` / `gcm env`): `uv run pytest tests/test_shell.py -q` — passed (2026-12-08)
+- Story 4 (`gcm auth`): `uv run pytest tests/test_gcloud.py -q` — passed (2026-12-08)
+- Story 5 (`gcm status` / `gcm doctor`): `uv run pytest tests/test_diagnostics.py -q` — passed (2026-12-08)
+- Story 6 (hostile inputs & trust boundaries): `uv run pytest tests/test_validation.py tests/test_shell.py tests/test_gcloud.py -k hostile -q` — passed (2026-12-08)
+- Story 7 (`gcm remove`): `uv run pytest tests/test_wizard.py -k remove -q` — passed (2026-12-08)
+
+Missing: none.
+Review fan-out: `challenger` (code review) and `auditor` (security review) both ran on 2026-12-08; all findings folded (`validate_wif_audience`, custom-universe `auth_url` domain check, `ConfigParser(interpolation=None)`, strict bool TOML check, dead-code removal, function decomposition, and new negative tests). Domain consultants: `not run` (no Terraform, Cloud Build, CI workflows, containers, or k8s files in diff).

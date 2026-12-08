@@ -15,9 +15,7 @@ from gcloud_config_manager.errors import (
 from gcloud_config_manager.models import (
     AuthMode,
     Profile,
-    ProfileStatus,
     ShellKind,
-    TokenStatus,
     UniversePreset,
 )
 from gcloud_config_manager.universes import (
@@ -72,22 +70,6 @@ def test_profile_defaults_for_optional_fields(sample_classic_profile: Profile) -
     assert sample_classic_profile.zone is None
     assert sample_classic_profile.wif_login_config is None
     assert sample_classic_profile.account is None
-
-
-def test_status_models_are_frozen_with_safe_defaults() -> None:
-    """TokenStatus and ProfileStatus are frozen and default drift_warnings to empty tuple."""
-    token = TokenStatus(valid=True, expires_at="2026-12-08T12:00:00Z", account="u@example.com")
-    status = ProfileStatus(
-        profile_name="work-gcp",
-        gcloud_config="gcm-work-gcp",
-        active_in_gcloud=True,
-        adc_configured=False,
-        token_status=token,
-    )
-    assert status.drift_warnings == ()
-    assert status.token_status is token
-    with pytest.raises(FrozenInstanceError):
-        status.active_in_gcloud = False  # type: ignore[misc]
 
 
 @pytest.mark.parametrize(

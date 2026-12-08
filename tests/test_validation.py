@@ -17,6 +17,7 @@ from gcloud_config_manager.validation import (
     validate_project_id,
     validate_safe_path,
     validate_universe_domain,
+    validate_wif_audience,
     validate_wif_login_config,
 )
 
@@ -203,3 +204,32 @@ def test_validate_profile_rejects_flag_like_fields() -> None:
     )
     with pytest.raises(ValidationError):
         validate_profile(bad)
+
+
+def test_validate_wif_audience_valid_and_hostile() -> None:
+    valid = "//iam.googleapis.com/locations/global/workforcePools/pool-1/providers/saml"
+    assert validate_wif_audience(valid) == valid
+    assert validate_wif_audience("locations/global/workforcePools/p/providers/idp")
+
+    for hostile in ("--flag-injection", "locations/global/workforcePools/p", "bad\nline"):
+        with pytest.raises(ValidationError):
+            validate_wif_audience(hostile)
+
+
+def test_validate_wif_login_config_rejects_bad_auth_url_domain(tmp_path: Path) -> None:
+    wif_file = tmp_path / "wif-bad-auth.json"
+    wif_file.write_text(
+        json.dumps(
+            {
+                "type": "external_account_authorized_user_login_config",
+                "universe_domain": "s3nsapis.fr",
+                "auth_url": "https://evil.tld/authorize",
+                "token_url": "https://sts.s3nsapis.fr/v1/oauthtoken",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(WifConfigError):
+        validate_wif_login_config(wif_file, "s3nsapis.fr", allowed_web_domain="s3nscloud.fr")
+    with pytest.raises(WifConfigError):
+        validate_wif_login_config(wif_file, "s3nsapis.fr", allowed_web_domain=None)

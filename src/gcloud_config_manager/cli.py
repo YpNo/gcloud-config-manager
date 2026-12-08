@@ -18,6 +18,7 @@ from gcloud_config_manager.models import AuthMode, ShellKind
 from gcloud_config_manager.ports import Prompter
 from gcloud_config_manager.shell import render_env, render_shell_init
 from gcloud_config_manager.store import ProfileStore
+from gcloud_config_manager.universes import UNIVERSE_PRESETS
 from gcloud_config_manager.wizard import (
     ConsolePrompter,
     CreateRequest,
@@ -48,7 +49,8 @@ _CREATE_FLAG_ATTRS = (
 def _add_create_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     p = subparsers.add_parser("create", help="Create a new managed profile (interactive or flags)")
     p.add_argument("--name", default=None, help="Profile name (e.g. thp, io)")
-    p.add_argument("--universe", default=None, help="Universe preset (gcp, s3ns, s3ns-qualif, tpc)")
+    preset_names = ", ".join(UNIVERSE_PRESETS)
+    p.add_argument("--universe", default=None, help=f"Universe preset ({preset_names})")
     p.add_argument("--universe-domain", default=None, help="Custom universe domain")
     p.add_argument("--project-prefix", default=None, help="Project ID prefix (e.g. s3ns)")
     p.add_argument("--auth-mode", choices=[m.value for m in AuthMode], default=None)
