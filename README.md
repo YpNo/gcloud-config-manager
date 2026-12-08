@@ -102,7 +102,12 @@ uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-u
 
 ## CI/CD
 
-Local verification enforces `ruff format --check`, `ruff check`, `mypy` (strict), and `pytest` with an 85% coverage floor before any commit or release.
+- **CI (`.github/workflows/ci.yml`)**:
+  - **PRs & pushes to `main`**: runs `uv lock --check`, `uv sync --locked`, `ruff format --check`, `ruff check`, `mypy` (strict), `pytest` (`>= 85%` coverage), `uv audit`, and `zizmor` supply-chain checks; `main` merges also build `dist/`.
+  - **Weekly (`cron: "17 6 * * 1"`)**: runs the full OS/Python matrix (`ubuntu-24.04`, `macos-15` × Python `3.12`, `3.15`) and `uv audit`.
+  - Required branch-protection status check: `ci-ok`.
+- **Release (`.github/workflows/release.yml`)**: triggered on `v*.*.*` tags; verifies the tagged commit passed `ci.yml` on `main`, checks `pyproject.toml` version and `CHANGELOG.md`, builds `dist/` with no cache restore, generates SLSA v1.0 Build L2 provenance via `actions/attest`, and publishes a GitHub Release inside the `release` environment.
+- **Dependabot (`.github/dependabot.yml`)**: weekly updates with a 7-day cooldown for `github-actions` and `uv`.
 
 ## Security
 

@@ -45,3 +45,10 @@ verified: tree 6984eb7d7153958a77188392952b410053c0901a · uv lock --check && uv
 - Open: push `feat/gcm-cli` to update PR #1.
 - Next: `git push` on `feat/gcm-cli`.
 verified: tree 2f28b7b60b19443e0cc5deaadec23611f3c3c46385363306b6f9428c6d908866 · uv lock --check && uv sync --locked --offline && uv run ruff format --check . && uv run ruff check . && uv run mypy . && uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85
+
+## 2026-12-08 — Ship CI/CD: GitHub Actions CI, Release, and Dependabot
+- Changed: added `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `.github/dependabot.yml`, and updated `README.md` CI/CD section; resolved all action SHAs live via `gh api` (`actions/checkout@v7.0.1`, `astral-sh/setup-uv@v10.4.2`, `zizmorcore/zizmor-action@v0.9.2`, `actions/upload-artifact@v7.0.2`, `actions/download-artifact@v8.0.2`, `actions/attest@v4.2.2`).
+- Why: enforce PR quality gates, weekly multi-OS/Python matrix + dependency audit, and attested tag releases under `expert-gha`.
+- Proof: `uv lock --check && uv sync --locked --offline` (exit 0), `uv run ruff format --check .` (exit 0), `uv run ruff check .` (exit 0), `uv run mypy .` (exit 0), `uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85` (exit 0, 113 passed, 91.54%), `uv audit` (exit 0), `uv build --offline` (exit 0); `challenger` verdict folded (6 items); `consult gha` ran (its 1 SHA-length claim verified false at 40 chars via `gh api`); `zizmor` and `actionlint` CLI not installed locally.
+- Open: install `zizmor` and `actionlint` locally if desired (`brew install zizmor actionlint`); configure GitHub branch protection (`ci-ok`) and `release` environment reviewers; commit and push `.github/` + `README.md` + `.agent/JOURNAL.md`.
+- Next: review, commit (`ci(gha): add CI, attested release, and Dependabot workflows`), and push to `feat/gcm-cli`.
