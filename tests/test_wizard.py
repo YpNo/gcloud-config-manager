@@ -16,9 +16,11 @@ from gcloud_config_manager.ports import CommandResult
 from gcloud_config_manager.store import GcmPaths, ProfileStore
 from gcloud_config_manager.wizard import (
     CreateRequest,
+    UpdateRequest,
     create_profile,
     import_existing,
     remove_profile,
+    update_profile,
 )
 
 
@@ -31,11 +33,12 @@ class FakeRunner:
         argv: Sequence[str],
         *,
         env: Mapping[str, str] | None = None,
-        timeout: float = 30.0,
+        timeout: float | None = 30.0,
         capture_output: bool = True,
         discard_stdout: bool = False,
+        input: str | None = None,
     ) -> CommandResult:
-        del env, timeout, capture_output, discard_stdout
+        del env, timeout, capture_output, discard_stdout, input
         self.calls.append(list(argv))
         return CommandResult(returncode=0, stdout="", stderr="")
 
@@ -232,9 +235,10 @@ def test_create_profile_with_wif_audience_generates_login_config(tmp_path: Path)
             argv: Sequence[str],
             *,
             env: Mapping[str, str] | None = None,
-            timeout: float = 30.0,
+            timeout: float | None = 30.0,
             capture_output: bool = True,
             discard_stdout: bool = False,
+            input: str | None = None,
         ) -> CommandResult:
             res = super().run(
                 argv,
@@ -242,6 +246,7 @@ def test_create_profile_with_wif_audience_generates_login_config(tmp_path: Path)
                 timeout=timeout,
                 capture_output=capture_output,
                 discard_stdout=discard_stdout,
+                input=input,
             )
             if argv[:4] == ["gcloud", "iam", "workforce-pools", "create-login-config"]:
                 out_idx = list(argv).index("--output-file") + 1
@@ -274,3 +279,58 @@ def test_import_existing_skips_directories_and_malformed_ini(tmp_path: Path) -> 
     report = import_existing(store)
     assert report.imported == []
     assert any("bad" in w for w in report.warnings)
+
+
+def test_update_profile_updates_store_and_syncs_gcloud_config(tmp_path: Path) -> None:
+    store = ProfileStore(GcmPaths(tmp_path / "gcm", tmp_path / "gcloud"))
+    runner = FakeRunner()
+    adapter = GcloudAdapter(store=store, runner=runner)
+    create_profile(
+        store,
+        adapter,
+        FakePrompter([], [], []),
+        request=CreateRequest(
+            name="thp",
+            universe="s3ns",
+            auth_mode=AuthMode.WIF,
+            wif_login_config=str(_write_wif_json(tmp_path / "wif.json")),
+            project="s3ns:old-proj",
+            region="u-france-east1",
+        ),
+    )
+    runner.calls.clear()
+    updated = update_profile(
+        store,
+        adapter,
+        "thp",
+        UpdateRequest(
+            project="s3ns:new-proj",
+            zone="u-france-east1-b",
+            impersonate_service_account="tf@new-proj.s3ns.iam.gserviceaccount.com",
+            kubeconfig_isolated=True,
+        ),
+    )
+    assert updated.project == "s3ns:new-proj"
+    assert updated.region == "u-france-east1"
+    assert updated.zone == "u-france-east1-b"
+    assert updated.impersonate_service_account == "tf@new-proj.s3ns.iam.gserviceaccount.com"
+    assert updated.kubeconfig_isolated is True
+    assert store.get("thp") == updated
+    assert [
+        "gcloud",
+        "config",
+        "set",
+        "core/project",
+        "s3ns:new-proj",
+        "--configuration",
+        "s3ns-thp",
+    ] in runner.calls
+    assert [
+        "gcloud",
+        "config",
+        "set",
+        "compute/zone",
+        "u-france-east1-b",
+        "--configuration",
+        "s3ns-thp",
+    ] in runner.calls

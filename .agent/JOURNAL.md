@@ -52,3 +52,11 @@ verified: tree 2f28b7b60b19443e0cc5deaadec23611f3c3c46385363306b6f9428c6d908866 
 - Proof: `uv lock --check && uv sync --locked --offline` (exit 0), `uv run ruff format --check .` (exit 0), `uv run ruff check .` (exit 0), `uv run mypy .` (exit 0), `uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85` (exit 0, 113 passed, 91.54%), `uv audit` (exit 0), `uv build --offline` (exit 0); `challenger` verdict folded (6 items); `consult gha` ran (its 1 SHA-length claim verified false at 40 chars via `gh api`); `zizmor` and `actionlint` CLI not installed locally.
 - Open: install `zizmor` and `actionlint` locally if desired (`brew install zizmor actionlint`); configure GitHub branch protection (`ci-ok`) and `release` environment reviewers; commit and push `.github/` + `README.md` + `.agent/JOURNAL.md`.
 - Next: review, commit (`ci(gha): add CI, attested release, and Dependabot workflows`), and push to `feat/gcm-cli`.
+
+## 2026-12-08 — Build & Converge v0.2.0: daily UX, impersonation, and KUBECONFIG isolation
+- Changed: implemented `gcm exec`, `impersonate_service_account`, opt-in `kubeconfig_isolated` (with explicit `unset KUBECONFIG`), `gcm completion` (`zsh`/`bash`/`fish`), `gcm pick` (`fzf`/stdlib), opt-in `.gcm-profile` `--auto-switch` (`S_ISREG` + `O_NOFOLLOW` + 64-byte guard), and offline `gcm prompt` expiry indicator; bumped to `0.2.0` in `pyproject.toml`, `uv.lock`, `CHANGELOG.md`, and `README.md`.
+- Why: deliver all daily multi-org/multi-universe productivity and Kubernetes/SA-impersonation features on `feat/v0.2-daily-ux`.
+- Proof: `uv lock --check && uv sync --locked --offline` (exit 0), `uv run ruff format --check .` (exit 0, 33 files), `uv run ruff check .` (exit 0), `uv run mypy .` (exit 0, 25 source files), `uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85` (exit 0, 137 passed, 92.19% coverage).
+- Open: push `feat/v0.2-daily-ux` and open PR for `v0.2.0` (then tag `v0.2.0` once merged and green on `main`).
+- Next: `git push -u origin feat/v0.2-daily-ux` and open PR.
+verified: tree 9a03ae0d05c13c3271f3aaa21df9385564e9a2520fd7bab7c9c28852137cffa2 · uv lock --check && uv sync --locked --offline && uv run ruff format --check . && uv run ruff check . && uv run mypy . && uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85

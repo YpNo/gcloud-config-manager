@@ -28,9 +28,10 @@ class CommandRunner(Protocol):
         argv: Sequence[str],
         *,
         env: Mapping[str, str] | None = None,
-        timeout: float = 30.0,
+        timeout: float | None = 30.0,
         capture_output: bool = True,
         discard_stdout: bool = False,
+        input: str | None = None,
     ) -> CommandResult: ...
 
 
@@ -52,9 +53,10 @@ class SubprocessRunner:
         argv: Sequence[str],
         *,
         env: Mapping[str, str] | None = None,
-        timeout: float = 30.0,
+        timeout: float | None = 30.0,
         capture_output: bool = True,
         discard_stdout: bool = False,
+        input: str | None = None,
     ) -> CommandResult:
         stdout_target = (
             subprocess.DEVNULL if discard_stdout else (subprocess.PIPE if capture_output else None)
@@ -69,6 +71,7 @@ class SubprocessRunner:
                 env=merged_env,
                 timeout=timeout,
                 text=True,
+                input=input,
                 stdout=stdout_target,
                 stderr=stderr_target,
             )

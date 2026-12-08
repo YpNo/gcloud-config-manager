@@ -132,3 +132,21 @@ def test_store_adc_paths_and_delete(tmp_path: Path) -> None:
     lock_file = store.paths.gcm_config_dir / "profiles.toml.lock"
     assert lock_file.is_file()
     assert stat.S_IMODE(lock_file.stat().st_mode) == 0o600
+
+
+def test_store_kubeconfig_and_impersonate_round_trip(tmp_path: Path) -> None:
+    store = _make_store(tmp_path)
+    p = Profile(
+        name="prod",
+        gcloud_config="s3ns-prod",
+        universe_domain="s3nsapis.fr",
+        project_prefix="s3ns",
+        auth_mode=AuthMode.WIF,
+        impersonate_service_account="tf@prod.s3ns.iam.gserviceaccount.com",
+        kubeconfig_isolated=True,
+    )
+    store.upsert(p)
+    assert store.get("prod") == p
+    kc = store.kubeconfig_file_for("prod")
+    assert kc == tmp_path / "gcloud" / "kubeconfigs" / "prod.yaml"
+    assert stat.S_IMODE(kc.parent.stat().st_mode) == 0o700

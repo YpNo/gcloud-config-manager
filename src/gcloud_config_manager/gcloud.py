@@ -26,6 +26,7 @@ _SCRUB_EXACT = frozenset(
         "GOOGLE_APPLICATION_CREDENTIALS",
         "GOOGLE_BILLING_PROJECT",
         "USER_PROJECT_OVERRIDE",
+        "KUBECONFIG",
     }
 )
 
@@ -168,6 +169,8 @@ class GcloudAdapter:
             }
         )
         argv = ["gcloud", "auth", "application-default", "login", *self._wif_login_args(profile)]
+        if profile.impersonate_service_account:
+            argv.append(f"--impersonate-service-account={profile.impersonate_service_account}")
         res = self.runner.run(argv, env=env, timeout=300.0, capture_output=False)
         if res.returncode != 0:
             raise AuthError(f"ADC login failed for {profile.name!r} (exit {res.returncode})")
@@ -246,9 +249,22 @@ class GcloudAdapter:
             ("core/account", profile.account),
             ("compute/region", profile.region),
             ("compute/zone", profile.zone),
+            ("auth/impersonate_service_account", profile.impersonate_service_account),
         ):
             if val:
                 props.append((prop, val))
+        if not profile.impersonate_service_account:
+            self.runner.run(
+                [
+                    "gcloud",
+                    "config",
+                    "unset",
+                    "auth/impersonate_service_account",
+                    "--configuration",
+                    profile.gcloud_config,
+                ],
+                env=env,
+            )
         for prop, val in props:
             res = self.runner.run(
                 ["gcloud", "config", "set", prop, val, "--configuration", profile.gcloud_config],

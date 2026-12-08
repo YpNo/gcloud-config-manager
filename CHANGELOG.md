@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
+### Added
+- `gcm exec <profile> -- <cmd...>` for one-shot isolated command execution without mutating the parent shell.
+- Per-profile service account impersonation (`--impersonate-sa` / `impersonate_service_account`) across `gcloud` config, isolated ADC login, `gsw`, and `gcm exec`.
+- Opt-in `KUBECONFIG` isolation (`--kubeconfig-isolated` / `kubeconfig_isolated = true`) under `~/.config/gcloud/kubeconfigs/<profile>.yaml`, with explicit `unset KUBECONFIG` on non-isolated profiles.
+- Dynamic shell completion (`gcm completion zsh|bash|fish`) and interactive `gsw` profile picker (`gcm pick` via `fzf` with stdlib menu fallback).
+- Opt-in `.gcm-profile` directory auto-switch (`gcm shell-init <shell> --auto-switch` + `gcm auto-switch`) with `S_ISREG` / `O_NOFOLLOW` / 64-byte guard.
+- Offline prompt expiry indicator (`gcm prompt`) reading `access_tokens.db` (`[gcm:<profile>]` / `[gcm:<profile>!]`).
+- `gcm set <profile>` to update profile parameters (`--project`, `--region`, `--zone`, `--quota-project`, `--billing-project`, `--impersonate-sa`, `--kubeconfig-isolated`) and sync `gcloud` configuration.
+- `gcm show <profile> [--json]` to inspect full profile details, plus `REGION` column in `gcm status`.
+
+### Fixed
+- `gauth` now evaluates `gcm env` directly without calling `gsw`, preventing Oh My Zsh's `alias gsw='git switch'` from intercepting re-authentication.
+
 ## [0.1.0] - 2026-12-08
 
 ### Added

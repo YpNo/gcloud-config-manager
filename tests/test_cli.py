@@ -26,11 +26,12 @@ class _FakeRunner:
         argv: Sequence[str],
         *,
         env: Mapping[str, str] | None = None,
-        timeout: float = 30.0,
+        timeout: float | None = 30.0,
         capture_output: bool = True,
         discard_stdout: bool = False,
+        input: str | None = None,
     ) -> CommandResult:
-        _ = (env, timeout, capture_output, discard_stdout)
+        _ = (env, timeout, capture_output, discard_stdout, input)
         cmd = list(argv)
         self.calls.append(cmd)
         joined = " ".join(cmd)
@@ -263,3 +264,192 @@ def test_cli_missing_profile_returns_exit_code_1(
     rc = main(["env", "nonexistent"], store=store, adapter=adapter)
     assert rc == 1
     assert "Error:" in capsys.readouterr().err
+
+
+def test_cli_create_impersonate_sa_and_kubeconfig_isolated(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, _ = _make_env(tmp_path)
+    sa = "deployer@my-proj.iam.gserviceaccount.com"
+    rc = main(
+        [
+            "create",
+            "--name",
+            "k8s",
+            "--universe",
+            "gcp",
+            "--auth-mode",
+            "classic",
+            "--project",
+            "my-proj",
+            "--impersonate-sa",
+            sa,
+            "--kubeconfig-isolated",
+            "--no-auth",
+        ],
+        store=store,
+        adapter=adapter,
+    )
+    assert rc == 0
+    _ = capsys.readouterr()
+    loaded = store.get("k8s")
+    assert loaded.impersonate_service_account == sa
+    assert loaded.kubeconfig_isolated is True
+
+
+def test_cli_env_with_kubeconfig_isolated_exports_kubeconfig(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, _ = _make_env(tmp_path)
+    profile = Profile(
+        name="k8s",
+        gcloud_config="gcm-k8s",
+        universe_domain="googleapis.com",
+        project_prefix="",
+        auth_mode=AuthMode.CLASSIC,
+        kubeconfig_isolated=True,
+    )
+    store.upsert(profile)
+    atomic_write_private(store.adc_file_for("k8s"), '{"type": "authorized_user"}')
+
+    rc = main(["env", "k8s", "--shell", "bash"], store=store, adapter=adapter)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert f"export KUBECONFIG={store.kubeconfig_file_for('k8s')}" in out
+
+
+def test_cli_shell_init_auto_switch_emits_hook(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = main(["shell-init", "zsh", "--auto-switch"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "_gcm_auto_switch" in out
+    assert "chpwd_functions" in out
+
+
+def test_cli_exec_passes_flags_and_returns_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GCM_PROFILE", "other")
+    store, adapter, runner = _make_env(tmp_path, fail_cmd="--help")
+    _seed_profile(store, "work", with_adc=True)
+
+    rc = main(["exec", "work", "--", "gcloud", "--help"], store=store, adapter=adapter)
+    assert rc == 1
+    assert ["gcloud", "--help"] in runner.calls
+
+
+def test_cli_completion_outputs_script(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = main(["completion", "zsh"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "#compdef gcm gsw gauth" in out
+
+
+def test_cli_pick_outputs_selected_profile(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("shutil.which", lambda _cmd: None)
+    store, adapter, _ = _make_env(tmp_path)
+    _seed_profile(store, "alpha")
+    _seed_profile(store, "beta")
+    prompter = _FakePrompter(choices=[1])
+
+    rc = main(["pick"], store=store, adapter=adapter, prompter=prompter)
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == "beta"
+
+
+def test_cli_prompt_outputs_status_without_newline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, _ = _make_env(tmp_path)
+    _seed_profile(store, "work")
+
+    rc = main(["prompt", "work"], store=store, adapter=adapter)
+    assert rc == 0
+    assert capsys.readouterr().out == "[gcm:work]"
+
+
+def test_cli_auto_switch_respects_gcm_profile_and_presence(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, adapter, _ = _make_env(tmp_path)
+    _seed_profile(store, "work", with_adc=True)
+    workdir = tmp_path / "repo"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    monkeypatch.delenv("GCM_PROFILE", raising=False)
+
+    # Absent .gcm-profile -> no output, exit 0
+    assert main(["auto-switch", "--shell", "bash"], store=store, adapter=adapter) == 0
+    assert capsys.readouterr().out == ""
+
+    # Present .gcm-profile and GCM_PROFILE unset -> emits exports
+    (workdir / ".gcm-profile").write_text("work\n", encoding="utf-8")
+    assert main(["auto-switch", "--shell", "bash"], store=store, adapter=adapter) == 0
+    assert "export CLOUDSDK_ACTIVE_CONFIG_NAME=gcm-work" in capsys.readouterr().out
+
+    # GCM_PROFILE already matches target -> no output, exit 0
+    monkeypatch.setenv("GCM_PROFILE", "work")
+    assert main(["auto-switch", "--shell", "bash"], store=store, adapter=adapter) == 0
+    assert capsys.readouterr().out == ""
+
+    # Unknown profile in .gcm-profile -> no output, exit 0
+    (workdir / ".gcm-profile").write_text("unknown\n", encoding="utf-8")
+    assert main(["auto-switch", "--shell", "bash"], store=store, adapter=adapter) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_cli_set_and_show_updates_and_displays_profile(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, _ = _make_env(tmp_path)
+    assert (
+        main(
+            [
+                "create",
+                "--name",
+                "work",
+                "--universe",
+                "gcp",
+                "--auth-mode",
+                "classic",
+                "--no-auth",
+            ],
+            store=store,
+            adapter=adapter,
+        )
+        == 0
+    )
+    _ = capsys.readouterr()
+
+    rc = main(
+        [
+            "set",
+            "work",
+            "--project",
+            "new-proj-123",
+            "--region",
+            "europe-west1",
+            "--zone",
+            "europe-west1-b",
+            "--quota-project",
+            "new-proj-123",
+        ],
+        store=store,
+        adapter=adapter,
+    )
+    assert rc == 0
+    _ = capsys.readouterr()
+
+    assert main(["show", "work"], store=store, adapter=adapter) == 0
+    out = capsys.readouterr().out
+    assert "new-proj-123" in out
+    assert "europe-west1" in out
+    assert "europe-west1-b" in out
+
+    assert main(["show", "work", "--json"], store=store, adapter=adapter) == 0
+    json_out = json.loads(capsys.readouterr().out)
+    assert json_out["project"] == "new-proj-123"
+    assert json_out["region"] == "europe-west1"
+    assert json_out["zone"] == "europe-west1-b"

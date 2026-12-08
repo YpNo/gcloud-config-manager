@@ -8,9 +8,10 @@ import os
 import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from gcloud_config_manager.errors import WifConfigError
+from gcloud_config_manager.errors import GcmError, WifConfigError
 from gcloud_config_manager.gcloud import (
     GcloudAdapter,
     read_active_global_config,
@@ -71,6 +72,10 @@ def collect_status(
             "universe_domain": profile.universe_domain,
             "auth_mode": profile.auth_mode.value,
             "project": profile.project or "-",
+            "region": profile.region or "-",
+            "zone": profile.zone or "-",
+            "impersonate_service_account": profile.impersonate_service_account or "-",
+            "kubeconfig_isolated": profile.kubeconfig_isolated,
             "active_shell": active_shell == profile.gcloud_config,
             "active_global": active_global == profile.gcloud_config,
             "cli_cached": cli_cached,
@@ -82,6 +87,30 @@ def collect_status(
             row["adc_live_valid"] = adapter.is_adc_token_valid(profile, adc_file)
         rows.append(row)
     return rows
+
+
+def format_profile_show(profile: Profile, *, json_mode: bool = False) -> str:
+    """Format full profile details for ``gcm show``."""
+    data: dict[str, object] = {
+        "name": profile.name,
+        "gcloud_config": profile.gcloud_config,
+        "universe_domain": profile.universe_domain,
+        "project_prefix": profile.project_prefix,
+        "auth_mode": profile.auth_mode.value,
+        "project": profile.project,
+        "quota_project": profile.quota_project,
+        "billing_project": profile.billing_project,
+        "user_project_override": profile.user_project_override,
+        "region": profile.region,
+        "zone": profile.zone,
+        "impersonate_service_account": profile.impersonate_service_account,
+        "kubeconfig_isolated": profile.kubeconfig_isolated,
+        "wif_login_config": profile.wif_login_config,
+        "account": profile.account,
+    }
+    if json_mode:
+        return json.dumps(data, indent=2)
+    return "\n".join(f"{k}: {v if v is not None else '-'}" for k, v in data.items())
 
 
 def format_status_json(rows: list[dict[str, object]]) -> str:
@@ -107,6 +136,7 @@ def _format_status_row(row: dict[str, object]) -> list[str]:
         str(row["universe_domain"]),
         str(row["auth_mode"]),
         str(row["project"]),
+        str(row["region"]),
         "*" if row["active_shell"] else "-",
         "*" if row["active_global"] else "-",
         cli_state,
@@ -124,6 +154,7 @@ def format_status_table(rows: list[dict[str, object]]) -> str:
         "UNIVERSE",
         "AUTH",
         "PROJECT",
+        "REGION",
         "SHELL",
         "GLOBAL",
         "CLI",
@@ -263,3 +294,41 @@ def run_doctor(
     for profile in profiles.values():
         findings.extend(_check_profile_findings(store, profile))
     return findings
+
+
+def _parse_utc_expiry(raw_expiry: str) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(raw_expiry.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def prompt_status(
+    store: ProfileStore,
+    profile_name: str,
+    *,
+    now: datetime | None = None,
+    warn_window_seconds: int = 300,
+) -> str:
+    """Return compact prompt indicator ``[gcm:<name>]`` or ``[gcm:<name>!]``."""
+    try:
+        profile = store.get(profile_name)
+    except (GcmError, OSError):
+        return f"[gcm:{profile_name}]"
+    keys = _account_lookup_keys(profile)
+    if not keys:
+        return f"[gcm:{profile.name}]"
+    expiries = read_cached_token_expiries(store.paths.gcloud_config_dir)
+    raw_exp = next((expiries[k] for k in keys if k in expiries), None)
+    if not raw_exp:
+        return f"[gcm:{profile.name}]"
+    expiry_dt = _parse_utc_expiry(raw_exp)
+    if expiry_dt is None:
+        return f"[gcm:{profile.name}]"
+    current = now or datetime.now(UTC)
+    if expiry_dt <= current + timedelta(seconds=warn_window_seconds):
+        return f"[gcm:{profile.name}!]"
+    return f"[gcm:{profile.name}]"

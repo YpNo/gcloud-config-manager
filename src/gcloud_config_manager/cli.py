@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
+from gcloud_config_manager.completion import pick_profile, read_dir_profile, render_completion
 from gcloud_config_manager.diagnostics import (
     collect_status,
+    format_profile_show,
     format_status_json,
     format_status_table,
+    prompt_status,
     run_doctor,
 )
 from gcloud_config_manager.errors import GcmError, ValidationError, WifConfigError
+from gcloud_config_manager.exec_runner import exec_in_profile
 from gcloud_config_manager.gcloud import GcloudAdapter
-from gcloud_config_manager.models import AuthMode, ShellKind
+from gcloud_config_manager.models import AuthMode, Profile, ShellKind
 from gcloud_config_manager.ports import Prompter
 from gcloud_config_manager.shell import render_env, render_shell_init
 from gcloud_config_manager.store import ProfileStore
@@ -22,9 +28,11 @@ from gcloud_config_manager.universes import UNIVERSE_PRESETS
 from gcloud_config_manager.wizard import (
     ConsolePrompter,
     CreateRequest,
+    UpdateRequest,
     create_profile,
     import_existing,
     remove_profile,
+    update_profile,
 )
 
 _CREATE_FLAG_ATTRS = (
@@ -43,6 +51,8 @@ _CREATE_FLAG_ATTRS = (
     "wif_login_config",
     "wif_audience",
     "authenticate_now",
+    "impersonate_service_account",
+    "kubeconfig_isolated",
 )
 
 
@@ -64,11 +74,65 @@ def _add_create_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentP
     p.add_argument("--wif-login-config", default=None, help="Path to WIF login-config JSON")
     p.add_argument("--wif-audience", default=None, help="Workforce pool provider audience")
     p.add_argument(
+        "--impersonate-sa",
+        dest="impersonate_service_account",
+        default=None,
+        help="Service account email to impersonate",
+    )
+    p.add_argument(
+        "--kubeconfig-isolated",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Isolate KUBECONFIG per profile",
+    )
+    p.add_argument(
         "--auth",
         dest="authenticate_now",
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Authenticate immediately after creation",
+    )
+
+
+def _add_set_and_show_parsers(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    p_set = subparsers.add_parser("set", help="Update profile parameters and sync gcloud config")
+    p_set.add_argument("profile", help="Managed profile name")
+    p_set.add_argument("--project", default=None, help="Default project ID ('' to clear)")
+    p_set.add_argument("--quota-project", default=None, help="ADC quota project ID ('' to clear)")
+    p_set.add_argument("--billing-project", default=None, help="Billing project ('' to clear)")
+    p_set.add_argument(
+        "--user-project-override", action=argparse.BooleanOptionalAction, default=None
+    )
+    p_set.add_argument("--region", default=None, help="Compute region ('' to clear)")
+    p_set.add_argument("--zone", default=None, help="Compute zone ('' to clear)")
+    p_set.add_argument("--impersonate-sa", dest="impersonate_service_account", default=None)
+    p_set.add_argument("--kubeconfig-isolated", action=argparse.BooleanOptionalAction, default=None)
+    p_set.add_argument("--wif-login-config", default=None, help="WIF login-config path")
+    p_set.add_argument("--account", default=None, help="Account identifier")
+
+    p_show = subparsers.add_parser("show", help="Show full details of a managed profile")
+    p_show.add_argument("profile", help="Managed profile name")
+    p_show.add_argument("--json", dest="json_output", action="store_true")
+
+
+def _add_ux_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p_exec = sub.add_parser("exec", help="Execute a command in an isolated profile environment")
+    p_exec.add_argument("profile", help="Managed profile name")
+    p_exec.add_argument("exec_command", nargs=argparse.REMAINDER, help="Command to execute")
+
+    p_comp = sub.add_parser("completion", help="Print shell completion script")
+    p_comp.add_argument("shell", choices=[s.value for s in ShellKind])
+
+    sub.add_parser("pick", help="Interactively pick a managed profile")
+
+    p_prompt = sub.add_parser("prompt", help="Print compact shell prompt status")
+    p_prompt.add_argument("profile", help="Managed profile name")
+
+    p_auto = sub.add_parser("auto-switch", help="Emit env exports for .gcm-profile in cwd")
+    p_auto.add_argument(
+        "--shell", choices=[s.value for s in ShellKind], default=ShellKind.ZSH.value
     )
 
 
@@ -87,6 +151,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_init = sub.add_parser("shell-init", help="Print shell helper functions (gsw, gauth)")
     p_init.add_argument("shell", choices=[s.value for s in ShellKind])
     p_init.add_argument("--bin", default="gcm", help="Path to the gcm executable")
+    p_init.add_argument("--auto-switch", action="store_true", help="Enable cwd .gcm-profile hook")
 
     p_auth = sub.add_parser("auth", help="Authenticate CLI and isolated ADC for a profile")
     p_auth.add_argument("profile", help="Managed profile name")
@@ -95,6 +160,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_auth.add_argument("--adc-only", action="store_true", help="Authenticate ADC only")
 
     _add_create_parser(sub)
+    _add_set_and_show_parsers(sub)
 
     p_imp = sub.add_parser("import", help="Import existing gcloud configs and ADC files")
     p_imp.add_argument("--force", action="store_true", help="Overwrite existing profiles/ADC")
@@ -108,6 +174,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_st.add_argument("--live", action="store_true", help="Probe live token validity via gcloud")
 
     sub.add_parser("doctor", help="Diagnose split-brain, shadowing, and permission issues")
+    _add_ux_parsers(sub)
     return parser
 
 
@@ -131,17 +198,37 @@ def _build_create_request(args: argparse.Namespace) -> CreateRequest | None:
         wif_login_config=args.wif_login_config,
         wif_audience=args.wif_audience,
         authenticate_now=args.authenticate_now,
+        impersonate_service_account=args.impersonate_service_account,
+        kubeconfig_isolated=args.kubeconfig_isolated,
     )
+
+
+def _emit_profile_env(profile: Profile, store: ProfileStore, shell: ShellKind) -> None:
+    kubeconfig = store.kubeconfig_file_for(profile.name) if profile.kubeconfig_isolated else None
+    script, warnings = render_env(
+        profile, store.adc_file_for(profile.name), shell, kubeconfig_file=kubeconfig
+    )
+    sys.stdout.write(script)
+    for warning in warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
 
 
 def _handle_env(args: argparse.Namespace, store: ProfileStore, adapter: GcloudAdapter) -> int:
     profile = store.get(args.profile)
     if args.global_mode:
         adapter.activate_global(profile)
-    script, warnings = render_env(profile, store.adc_file_for(profile.name), ShellKind(args.shell))
-    sys.stdout.write(script)
-    for warning in warnings:
-        print(f"Warning: {warning}", file=sys.stderr)
+    _emit_profile_env(profile, store, ShellKind(args.shell))
+    return 0
+
+
+def _handle_auto_switch(args: argparse.Namespace, store: ProfileStore) -> int:
+    target = read_dir_profile(Path.cwd())
+    if target is None or os.environ.get("GCM_PROFILE") == target:
+        return 0
+    profile = store.load().get(target)
+    if profile is None:
+        return 0
+    _emit_profile_env(profile, store, ShellKind(args.shell))
     return 0
 
 
@@ -187,7 +274,11 @@ def _dispatch(
         case "env":
             return _handle_env(args, store, adapter)
         case "shell-init":
-            sys.stdout.write(render_shell_init(ShellKind(args.shell), gcm_bin=args.bin))
+            sys.stdout.write(
+                render_shell_init(
+                    ShellKind(args.shell), gcm_bin=args.bin, auto_switch=args.auto_switch
+                )
+            )
             return 0
         case "auth":
             return _handle_auth(args, store, adapter)
@@ -198,6 +289,29 @@ def _dispatch(
                 f"Created profile {prof.name!r} "
                 f"(gcloud={prof.gcloud_config}, universe={prof.universe_domain})"
             )
+            return 0
+        case "set":
+            upd = UpdateRequest(
+                project=args.project,
+                quota_project=args.quota_project,
+                billing_project=args.billing_project,
+                user_project_override=args.user_project_override,
+                region=args.region,
+                zone=args.zone,
+                impersonate_service_account=args.impersonate_service_account,
+                kubeconfig_isolated=args.kubeconfig_isolated,
+                wif_login_config=args.wif_login_config,
+                account=args.account,
+            )
+            prof = update_profile(store, adapter, args.profile, upd)
+            print(
+                f"Updated profile {prof.name!r} "
+                f"(project={prof.project or '-'}, region={prof.region or '-'}, "
+                f"zone={prof.zone or '-'})"
+            )
+            return 0
+        case "show":
+            print(format_profile_show(store.get(args.profile), json_mode=args.json_output))
             return 0
         case "import":
             return _handle_import(args, store)
@@ -213,6 +327,19 @@ def _dispatch(
             return 0
         case "doctor":
             return _handle_doctor(store)
+        case "exec":
+            return exec_in_profile(store, adapter.runner, args.profile, args.exec_command)
+        case "completion":
+            sys.stdout.write(render_completion(ShellKind(args.shell)))
+            return 0
+        case "pick":
+            print(pick_profile(store, adapter.runner, prompter))
+            return 0
+        case "prompt":
+            print(prompt_status(store, args.profile), end="")
+            return 0
+        case "auto-switch":
+            return _handle_auto_switch(args, store)
         case _:
             return 2
 

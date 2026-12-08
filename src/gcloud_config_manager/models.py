@@ -48,3 +48,5 @@ class Profile:
     zone: str | None = None
     wif_login_config: str | None = None
     account: str | None = None
+    impersonate_service_account: str | None = None
+    kubeconfig_isolated: bool = False
