@@ -151,3 +151,33 @@ def test_render_shell_init_auto_switch_and_picker() -> None:
 
     fish_auto = render_shell_init(ShellKind.FISH, auto_switch=True)
     assert "--on-variable PWD" in fish_auto
+
+
+def test_render_env_registry_auth_file_present_absent_and_warning(tmp_path: Path) -> None:
+    adc_file = tmp_path / "adc.json"
+    adc_file.write_text("{}", encoding="utf-8")
+    reg_file = tmp_path / "registry-auth" / "thp.json"
+    p = Profile(
+        name="thp",
+        gcloud_config="s3ns-thp",
+        universe_domain="s3nsapis.fr",
+        project_prefix="s3ns",
+        auth_mode=AuthMode.WIF,
+        registries=("u-france-east1-docker.s3nsregistry.fr",),
+    )
+
+    # Absent auth file -> unset REGISTRY_AUTH_FILE + stderr hint because registries is configured
+    script_absent, warnings_absent = render_env(
+        p, adc_file, ShellKind.ZSH, registry_auth_file=reg_file
+    )
+    assert "unset REGISTRY_AUTH_FILE" in script_absent
+    assert any("gcm docker-auth thp" in w for w in warnings_absent)
+
+    # Present regular auth file -> export REGISTRY_AUTH_FILE
+    reg_file.parent.mkdir(parents=True)
+    reg_file.write_text('{"auths":{}}', encoding="utf-8")
+    script_present, warnings_present = render_env(
+        p, adc_file, ShellKind.ZSH, registry_auth_file=reg_file
+    )
+    assert f"export REGISTRY_AUTH_FILE={quote_posix(str(reg_file))}" in script_present
+    assert warnings_present == []

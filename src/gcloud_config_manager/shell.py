@@ -44,6 +44,7 @@ def build_profile_env(
     adc_file: Path,
     *,
     kubeconfig_file: Path | None = None,
+    registry_auth_file: Path | None = None,
 ) -> tuple[dict[str, str | None], list[str]]:
     """Compute fail-closed environment variables and warnings for ``profile``."""
     validate_profile(profile)
@@ -51,6 +52,19 @@ def build_profile_env(
     if not adc_file.is_file():
         warnings.append(
             f"ADC file missing at {adc_file}; run 'gauth {profile.name}' to authenticate."
+        )
+
+    reg_val: str | None = None
+    if (
+        registry_auth_file is not None
+        and registry_auth_file.is_file()
+        and not registry_auth_file.is_symlink()
+    ):
+        reg_val = str(registry_auth_file)
+    elif profile.registries:
+        warnings.append(
+            f"Registry auth missing for {profile.name!r}; "
+            f"run 'gcm docker-auth {profile.name}' to authenticate."
         )
 
     universe_val = None if profile.universe_domain == "googleapis.com" else profile.universe_domain
@@ -67,6 +81,7 @@ def build_profile_env(
         "USER_PROJECT_OVERRIDE": override_val,
         "CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT": profile.impersonate_service_account,
         "KUBECONFIG": kc_val,
+        "REGISTRY_AUTH_FILE": reg_val,
         "GCM_PROFILE": profile.name,
     }
     return env_map, warnings
@@ -78,9 +93,12 @@ def render_env(
     shell: ShellKind,
     *,
     kubeconfig_file: Path | None = None,
+    registry_auth_file: Path | None = None,
 ) -> tuple[str, list[str]]:
     """Render shell statements to activate ``profile`` in the current shell."""
-    env_map, warnings = build_profile_env(profile, adc_file, kubeconfig_file=kubeconfig_file)
+    env_map, warnings = build_profile_env(
+        profile, adc_file, kubeconfig_file=kubeconfig_file, registry_auth_file=registry_auth_file
+    )
     lines = [format_env_export(key, value, shell) for key, value in env_map.items()]
     return "\n".join(lines) + "\n", warnings
 

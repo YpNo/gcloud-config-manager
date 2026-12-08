@@ -105,6 +105,7 @@ def format_profile_show(profile: Profile, *, json_mode: bool = False) -> str:
         "zone": profile.zone,
         "impersonate_service_account": profile.impersonate_service_account,
         "kubeconfig_isolated": profile.kubeconfig_isolated,
+        "registries": list(profile.registries),
         "wif_login_config": profile.wif_login_config,
         "account": profile.account,
     }
@@ -208,11 +209,28 @@ def _check_env_findings(
                     f"GOOGLE_APPLICATION_CREDENTIALS ({gac}) != active profile {gcm_prof!r}.",
                 )
             )
+    raf = env.get("REGISTRY_AUTH_FILE")
+    if gcm_prof and gcm_prof in profiles and raf:
+        expected_reg = store.paths.registry_auth_dir / f"{gcm_prof}.json"
+        if Path(raf).resolve() != expected_reg.resolve():
+            findings.append(
+                DoctorFinding(
+                    "error",
+                    "REGISTRY_AUTH_SPLIT_BRAIN",
+                    f"REGISTRY_AUTH_FILE ({raf}) != active profile {gcm_prof!r}.",
+                )
+            )
     return findings
 
 
 def _check_file_mode(path: Path, expected_mode: int, label: str) -> DoctorFinding | None:
-    if not path.exists() or path.is_symlink():
+    if path.is_symlink():
+        return DoctorFinding(
+            "error",
+            "SYMLINK_CREDENTIAL",
+            f"{label} ({path}) is a symlink; symlinks are forbidden for credential files.",
+        )
+    if not path.exists():
         return None
     mode = stat.S_IMODE(path.stat().st_mode)
     if mode != expected_mode:
@@ -273,8 +291,18 @@ def _check_wif_config(profile: Profile) -> list[DoctorFinding]:
 
 def _check_profile_findings(store: ProfileStore, profile: Profile) -> list[DoctorFinding]:
     findings: list[DoctorFinding] = []
-    if perm := _check_file_mode(store.adc_file_for(profile.name), 0o600, f"ADC for {profile.name}"):
+    if perm := _check_file_mode(
+        store.paths.adc_profiles_dir / profile.name / "application_default_credentials.json",
+        0o600,
+        f"ADC for {profile.name}",
+    ):
         findings.append(perm)
+    if reg_perm := _check_file_mode(
+        store.paths.registry_auth_dir / f"{profile.name}.json",
+        0o600,
+        f"Registry auth for {profile.name}",
+    ):
+        findings.append(reg_perm)
     findings.extend(_check_gcloud_config(store, profile))
     findings.extend(_check_wif_config(profile))
     return findings
