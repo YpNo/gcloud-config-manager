@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/banner.png" alt="gcloud-config-manager banner" width="680" />
+</p>
+
 # gcloud-config-manager (`gcm`)
 
 [![CI](https://github.com/YpNo/gcloud-config-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/YpNo/gcloud-config-manager/actions/workflows/ci.yml)
