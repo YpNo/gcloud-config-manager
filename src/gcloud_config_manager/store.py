@@ -56,6 +56,10 @@ class GcmPaths:
     def kubeconfigs_dir(self) -> Path:
         return self.gcloud_config_dir / "kubeconfigs"
 
+    @property
+    def registry_auth_dir(self) -> Path:
+        return self.gcloud_config_dir / "registry-auth"
+
 
 def ensure_private_dir(path: Path) -> Path:
     """Ensure ``path`` exists (not a symlink) with ``0o700`` permissions."""
@@ -98,6 +102,9 @@ def _serialize_profiles(profiles: Mapping[str, Profile]) -> str:
         lines.append(f"auth_mode = {_toml_str(p.auth_mode.value)}")
         lines.append(f"user_project_override = {'true' if p.user_project_override else 'false'}")
         lines.append(f"kubeconfig_isolated = {'true' if p.kubeconfig_isolated else 'false'}")
+        if p.registries:
+            rendered_regs = ", ".join(_toml_str(r) for r in p.registries)
+            lines.append(f"registries = [{rendered_regs}]")
         for opt_key in (
             "project",
             "quota_project",
@@ -138,6 +145,7 @@ def _parse_profile_entry(name: str, raw: Any) -> Profile:
             account=_opt_str(raw.get("account")),
             impersonate_service_account=_opt_str(raw.get("impersonate_service_account")),
             kubeconfig_isolated=_opt_bool(raw.get("kubeconfig_isolated", False)),
+            registries=_opt_str_tuple(raw.get("registries")),
         )
     except (KeyError, ValueError) as exc:
         raise StoreError(f"Malformed profile {name!r}: {exc}") from exc
@@ -156,6 +164,14 @@ def _opt_bool(value: Any) -> bool:
     if not isinstance(value, bool):
         raise ValueError(f"Expected boolean, got {type(value).__name__}")
     return value
+
+
+def _opt_str_tuple(value: Any) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError("Expected list of strings for registries")
+    return tuple(value)
 
 
 class ProfileStore:
@@ -252,4 +268,13 @@ class ProfileStore:
         validate_safe_path(candidate, base=self.paths.kubeconfigs_dir)
         if candidate.is_symlink():
             raise ValidationError(f"KUBECONFIG file cannot be a symlink: {candidate}")
+        return candidate
+
+    def registry_auth_file_for(self, name: str) -> Path:
+        """Return the confined isolated REGISTRY_AUTH_FILE path without mutating disk."""
+        validate_profile_name(name)
+        candidate = self.paths.registry_auth_dir / f"{name}.json"
+        validate_safe_path(candidate, base=self.paths.registry_auth_dir)
+        if candidate.is_symlink():
+            raise ValidationError(f"Registry auth file cannot be a symlink: {candidate}")
         return candidate

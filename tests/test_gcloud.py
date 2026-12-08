@@ -272,3 +272,26 @@ def test_impersonate_service_account_in_adc_and_named_config(tmp_path: Path) -> 
     adapter.login_adc_isolated(p)
     adc_argv = runner.calls[0][0]
     assert f"--impersonate-service-account={sa}" in adc_argv
+
+
+def test_scrubbed_env_strips_registry_auth_and_sovereign_sets_unrecognized_registry(
+    tmp_path: Path,
+) -> None:
+    clean = scrubbed_gcloud_env(
+        {"PATH": "/usr/bin", "REGISTRY_AUTH_FILE": str(tmp_path / "auth.json")}
+    )
+    assert clean == {"PATH": "/usr/bin"}
+
+    store = ProfileStore(GcmPaths(tmp_path / "gcm", tmp_path / "gcloud"))
+    runner = FakeRunner()
+    adapter = GcloudAdapter(store=store, runner=runner)
+    adapter.ensure_named_config(_s3ns_profile(tmp_path))
+    assert [
+        "gcloud",
+        "config",
+        "set",
+        "artifacts/allow_unrecognized_registry",
+        "true",
+        "--configuration",
+        "s3ns-thp",
+    ] in [c[0] for c in runner.calls]

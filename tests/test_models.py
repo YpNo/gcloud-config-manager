@@ -123,3 +123,16 @@ def test_find_preset_by_domain_returns_preset_or_none() -> None:
     assert found is not None
     assert found.name == "s3ns"
     assert find_preset_by_domain("custom.example.goog") is None
+
+
+def test_universe_presets_expose_explicit_registry_domains() -> None:
+    """Each preset defines explicit allowed_registry_domains and default registry_domain."""
+    assert get_preset("gcp").allowed_registry_domains == ("pkg.dev",)
+    assert get_preset("gcp").registry_domain == "pkg.dev"
+    assert get_preset("s3ns").allowed_registry_domains == ("s3nsregistry.fr",)
+    assert get_preset("s3ns-qual").allowed_registry_domains == (
+        "qs3nsregistry.fr",
+        "s3nsregistry.fr",
+    )
+    assert get_preset("s3ns-qual").registry_domain == "qs3nsregistry.fr"
+    assert get_preset("gcd-berlin").allowed_registry_domains == ("pkg-berlin-build0.goog",)

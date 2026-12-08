@@ -15,6 +15,7 @@ from gcloud_config_manager.validation import (
     validate_profile,
     validate_profile_name,
     validate_project_id,
+    validate_registry_host,
     validate_safe_path,
     validate_service_account_email,
     validate_universe_domain,
@@ -259,3 +260,35 @@ def test_read_no_symlink_enforces_max_bytes_and_regular_file(tmp_path: Path) -> 
 
     with pytest.raises(ValidationError):
         read_no_symlink(tmp_path)
+
+
+def test_validate_registry_host_valid_and_hostile() -> None:
+    assert (
+        validate_registry_host("u-france-east1-docker.s3nsregistry.fr", ("s3nsregistry.fr",))
+        == "u-france-east1-docker.s3nsregistry.fr"
+    )
+    assert (
+        validate_registry_host(
+            "u-france-east1-docker.s3nsregistry.fr", ("qs3nsregistry.fr", "s3nsregistry.fr")
+        )
+        == "u-france-east1-docker.s3nsregistry.fr"
+    )
+    assert (
+        validate_registry_host("custom-docker.my-cloud.example") == "custom-docker.my-cloud.example"
+    )
+
+    for hostile in (
+        "",
+        "https://u-france-east1-docker.s3nsregistry.fr",
+        "u-france-east1-docker.s3nsregistry.fr/repo",
+        "u-france-east1-docker.s3nsregistry.fr:443",
+        "-flag.s3nsregistry.fr",
+        "evil.tld;id",
+        "bad\nhost.pkg.dev",
+    ):
+        with pytest.raises(ValidationError):
+            validate_registry_host(hostile)
+
+    # Cross-universe rejection (public pkg.dev on s3ns preset)
+    with pytest.raises(ValidationError):
+        validate_registry_host("europe-west1-docker.pkg.dev", ("s3nsregistry.fr",))

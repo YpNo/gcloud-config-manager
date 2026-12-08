@@ -17,6 +17,7 @@ _PRESETS: dict[str, UniversePreset] = {
         project_prefix="",
         web_domain="cloud.google.com",
         requires_wif=False,
+        allowed_registry_domains=("pkg.dev",),
         description="Public Google Cloud",
     ),
     "s3ns": UniversePreset(
@@ -25,6 +26,7 @@ _PRESETS: dict[str, UniversePreset] = {
         project_prefix="s3ns",
         web_domain="s3nscloud.fr",
         requires_wif=True,
+        allowed_registry_domains=("s3nsregistry.fr",),
         description="S3NS Cloud de Confiance (France)",
     ),
     "s3ns-qual": UniversePreset(
@@ -33,6 +35,7 @@ _PRESETS: dict[str, UniversePreset] = {
         project_prefix="s3ns",
         web_domain="qs3nscloud.fr",
         requires_wif=True,
+        allowed_registry_domains=("qs3nsregistry.fr", "s3nsregistry.fr"),
         description="S3NS Qualification",
     ),
     "gcd-berlin": UniversePreset(
@@ -41,6 +44,7 @@ _PRESETS: dict[str, UniversePreset] = {
         project_prefix="eu0",
         web_domain="berlin-build0.goog",
         requires_wif=True,
+        allowed_registry_domains=("pkg-berlin-build0.goog",),
         description="Google Cloud Dedicated (Berlin)",
     ),
 }

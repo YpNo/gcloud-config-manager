@@ -6,12 +6,14 @@ import json
 import os
 import re
 import stat
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from gcloud_config_manager.errors import ValidationError, WifConfigError
 from gcloud_config_manager.models import Profile
+from gcloud_config_manager.universes import find_preset_by_domain
 
 _PROFILE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _GCLOUD_CONFIG_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
@@ -104,6 +106,22 @@ def validate_wif_audience(audience: str) -> str:
     return _check_regex(audience, _WIF_AUDIENCE_RE, "wif_audience")
 
 
+def validate_registry_host(
+    host: str,
+    allowed_domains: Sequence[str] | None = None,
+) -> str:
+    """Validate an Artifact Registry hostname and optionally enforce universe domain suffixes."""
+    checked = _check_regex(host, _UNIVERSE_DOMAIN_RE, "registry host")
+    if allowed_domains is not None and not any(
+        _host_matches_domain(checked, d) for d in allowed_domains
+    ):
+        allowed_str = ", ".join(allowed_domains)
+        raise ValidationError(
+            f"Registry host {checked!r} is outside allowed universe domains ({allowed_str})"
+        )
+    return checked
+
+
 def validate_safe_path(path: Path, base: Path | None = None) -> Path:
     """Validate a filesystem path without traversal, control chars, or symlinks."""
     raw = str(path)
@@ -168,6 +186,10 @@ def validate_profile(profile: Profile) -> Profile:
         validate_service_account_email(profile.impersonate_service_account)
     if profile.wif_login_config is not None:
         validate_safe_path(Path(profile.wif_login_config))
+    preset = find_preset_by_domain(profile.universe_domain)
+    allowed_domains = preset.allowed_registry_domains if preset else None
+    for reg in profile.registries:
+        validate_registry_host(reg, allowed_domains=allowed_domains)
     return profile
 
 

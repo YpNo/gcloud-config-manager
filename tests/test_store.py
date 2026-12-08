@@ -150,3 +150,22 @@ def test_store_kubeconfig_and_impersonate_round_trip(tmp_path: Path) -> None:
     kc = store.kubeconfig_file_for("prod")
     assert kc == tmp_path / "gcloud" / "kubeconfigs" / "prod.yaml"
     assert stat.S_IMODE(kc.parent.stat().st_mode) == 0o700
+
+
+def test_store_registries_round_trip_and_readonly_registry_auth_path(tmp_path: Path) -> None:
+    store = _make_store(tmp_path)
+    p = Profile(
+        name="thp",
+        gcloud_config="s3ns-thp",
+        universe_domain="s3nsapis.fr",
+        project_prefix="s3ns",
+        auth_mode=AuthMode.WIF,
+        registries=("u-france-east1-docker.s3nsregistry.fr",),
+    )
+    store.upsert(p)
+    assert store.get("thp") == p
+
+    # registry_auth_file_for must be read-only (must NOT create directory on disk)
+    reg_file = store.registry_auth_file_for("thp")
+    assert reg_file == tmp_path / "gcloud" / "registry-auth" / "thp.json"
+    assert not reg_file.parent.exists()
