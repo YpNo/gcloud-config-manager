@@ -1,104 +1,188 @@
 # gcloud-config-manager (`gcm`)
 
-Multi-account, multi-organization, and multi-universe Google Cloud SDK (`gcloud`) configuration and Application Default Credentials (ADC) manager.
+[![CI](https://github.com/YpNo/gcloud-config-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/YpNo/gcloud-config-manager/actions/workflows/ci.yml)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20runtime-brightgreen.svg)](#architecture)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+
+**Stop clobbering your Google Cloud ADC tokens when switching organizations, accounts, and sovereign cloud universes.**
+
+`gcm` is a fast, zero-dependency CLI and shell companion (`zsh`, `bash`, `fish`) for engineers juggling **multiple Google Cloud accounts, organizations, and sovereign universes** — including **Public GCP** (`googleapis.com`), **S3NS / Cloud de Confiance** (`s3nsapis.fr`, `qs3nsapis.fr`), **Google Cloud Dedicated (GCD Berlin)** (`apis-berlin-build0.goog`), and custom universes.
+
+---
 
 ## Overview
 
-`gcloud-config-manager` (`gcm`) lets engineers switch cleanly between multiple Google Cloud accounts, organizations, and sovereign universes (public GCP, S3NS / Cloud de Confiance, S3NS Qualif, and Google Cloud Dedicated / TPC) without:
+### The Problem
 
-- Overwriting the global `~/.config/gcloud/application_default_credentials.json` across open terminals.
-- Leaking `GOOGLE_CLOUD_UNIVERSE_DOMAIN` or `CLOUDSDK_CORE_UNIVERSE_DOMAIN` between sovereign and public GCP sessions.
-- Storing secrets, refresh tokens, or credentials in `gcm` metadata.
+Working across multiple Google Cloud organizations and sovereign universes with standard `gcloud` configurations quickly hits three painful walls:
 
-`gcm` has **zero third-party runtime dependencies** (Python 3.12+ standard library only).
+1. **Global ADC clobbering across terminals**: `gcloud` CLI configurations (`CLOUDSDK_ACTIVE_CONFIG_NAME`) are per-shell, but Application Default Credentials (`~/.config/gcloud/application_default_credentials.json`) are **global to the entire machine**. Running `gcloud auth application-default login` or copying credential files in Terminal B silently breaks Terraform, Python, and Go SDKs running in Terminal A.
+2. **Universe & billing leakage**: Switching from a sovereign cloud (`GOOGLE_CLOUD_UNIVERSE_DOMAIN=s3nsapis.fr`, `GOOGLE_BILLING_PROJECT=s3ns:...`, `USER_PROJECT_OVERRIDE=true`) back to public GCP with naive shell functions often leaves stale billing overrides or an empty `GOOGLE_CLOUD_UNIVERSE_DOMAIN=""` exported, breaking API calls.
+3. **Workforce Identity Federation (WIF) friction**: Sovereign clouds do not use Google Accounts — they use WIF (`--login-config`), where `--update-adc` is unsupported by `gcloud auth login` and IdP session lifetimes are shorter. Expired WIF sessions and overwrites feel identical, leaving you re-authenticating blindly.
+
+### How `gcm` Solves It
+
+- **Onboarding wizard (`gcm create`)**: Guided setup for Public GCP, S3NS, S3NS Qualification, GCD Berlin, or custom universes — enforces WIF on sovereign clouds, validates or generates WIF `login-config` JSONs, configures `gcloud` named configs, and saves clean metadata to `~/.config/gcm/profiles.toml`.
+- **One-command migration (`gcm import`)**: Imports your existing `~/.config/gcloud/configurations/config_*` and `*_default_credentials.json` files non-destructively.
+- **Per-shell switching (`gsw <profile>`)**: Isolates `gcloud` (`CLOUDSDK_ACTIVE_CONFIG_NAME`), `GOOGLE_APPLICATION_CREDENTIALS` (fail-closed per profile), `GOOGLE_CLOUD_UNIVERSE_DOMAIN`, and billing overrides in your current shell — with an explicit `--global` flag when you also want to update IDE/GUI defaults.
+- **Smart re-authentication (`gauth <profile>`)**: Probes CLI and ADC token liveness first (`DEVNULL`, zero token leakage) and only opens the browser for expired flows, aborting safely on failure.
+- **Visibility & diagnostics (`gcm status`, `gcm doctor`)**: Live token status table, cached access-token expiry, split-brain detection, `CLOUDSDK_CORE_*` shadowing alerts, and file permission audits.
+
+---
 
 ## Architecture
 
-- **Profile Store (`store.py`)**: Atomic, `0600`-protected TOML metadata in `~/.config/gcm/profiles.toml` and confined per-profile ADC directories under `~/.config/gcloud/adc-profiles/<profile>/`.
-- **Validation (`validation.py`, `universes.py`)**: Strict regex/control-char/symlink/path-traversal checks and explicit universe presets (`gcp`, `s3ns`, `s3ns-qualif`, `tpc`).
-- **gcloud & ADC Adapter (`gcloud.py`)**: Invokes `gcloud` via `argv` lists (`shell=False`) with scrubbed environment variables so `CLOUDSDK_CONFIG` isolation never mutates global ADC unless `--global` is explicitly passed.
-- **Shell Switcher (`shell.py`)**: Emits fail-closed `zsh`, `bash`, and `fish` environment exports (`gsw`, `gauth`, `gcm_prompt_info`).
-- **Wizard & Importer (`wizard.py`)**: Interactive or flag-driven profile creation, legacy `~/.config/gcloud` import, and profile removal.
-- **Diagnostics (`diagnostics.py`)**: `gcm status` (table/JSON/live token probe) and `gcm doctor` (split-brain, shadowing, permission, and WIF checks).
+### Key Design Choices
+
+| Choice | Why `gcm` does this | Alternative rejected |
+|---|---|---|
+| **Hybrid isolation** (`CLOUDSDK_ACTIVE_CONFIG_NAME` + per-profile `CLOUDSDK_CONFIG` only for ADC) | Eliminates `application_default_credentials.json` collisions while preserving cross-config `gcloud` flags like `--configuration s3ns-io` (e.g., IAP tunnels). | Full per-profile `CLOUDSDK_CONFIG` directories (breaks `--configuration` across profiles). |
+| **Fail-closed `GOOGLE_APPLICATION_CREDENTIALS`** | Always points to `~/.config/gcloud/adc-profiles/<profile>/application_default_credentials.json` so SDKs never silently fall back to another org's global ADC. | Unsetting `GOOGLE_APPLICATION_CREDENTIALS` when missing (causes silent cross-org fallback). |
+| **Atomic copy (`0600`) for `--global`** | Keeps each profile's isolated ADC safe even if a tool runs `gcloud auth application-default login` outside `gcm`. | Symlinking global ADC to a profile (allows external overwrites). |
+| **Explicit `(universe_domain, project_prefix)` pairs** | Never derives prefix from domain (e.g., `qs3nsapis.fr` → `s3ns:`, `apis-berlin-build0.goog` → `eu0:`). | String-stem heuristics (break on non-matching stems). |
+| **Python 3.12+ stdlib only** | `<30ms` startup on every `gsw` switch and **0 third-party runtime CVEs**. | Heavy TUI/CLI frameworks (`rich`, `typer`, `questionary`). |
+
+### Module Layout
+
+- `models.py` / `universes.py` — Frozen domain dataclasses (`Profile`, `UniversePreset`) and built-in presets (`gcp`, `s3ns`, `s3ns-qual`, `gcd-berlin`).
+- `validation.py` / `store.py` — Strict allowlist validation, `urlparse` WIF JSON checks, `O_NOFOLLOW` symlink refusal, `fcntl.flock` locking, and atomic `0600` TOML persistence (`~/.config/gcm/profiles.toml`).
+- `ports.py` / `gcloud.py` — `shell=False` subprocess runner with scrubbed `CLOUDSDK_*`/`GOOGLE_*` env, read-only SQLite metadata inspection (`credentials.db`, `access_tokens.db`), and isolated ADC auth.
+- `shell.py` — Safe `zsh`, `bash`, and `fish` env emitters (`shlex.quote` / dedicated `fish` escaper) and shell hooks (`gsw`, `gauth`, `gcm_prompt_info`).
+- `wizard.py` / `diagnostics.py` / `cli.py` — Interactive `create`/`import`/`remove` flows, `status`/`doctor` diagnostics, and `argparse` entrypoint.
+
+---
 
 ## Prerequisites
 
-- Python `>= 3.12`
-- `uv` (`>= 0.13.0`) for development and locked installation
-- Google Cloud SDK (`gcloud`) installed and on `PATH`
+- **Python** `>= 3.12`
+- **Google Cloud SDK (`gcloud`)** installed and available on `PATH`
+- **uv** (`>= 0.13.0`) for installation and development
+
+---
 
 ## Installation
 
-Install in editable or tool mode with `uv`:
+Install `gcm` globally as an isolated CLI tool with `uv`:
 
 ```bash
-uv sync --locked
+uv tool install git+https://github.com/YpNo/gcloud-config-manager
+```
+
+Or from a local clone:
+
+```bash
+git clone https://github.com/YpNo/gcloud-config-manager.git
+cd gcloud-config-manager
 uv tool install .
 ```
 
-Enable shell helpers (`gsw`, `gauth`, `gcm_prompt_info`) in `~/.zshrc` or `~/.bashrc`:
+### Shell Integration
+
+Add one line to your shell startup file (`~/.zshrc` or `~/.bashrc`):
 
 ```bash
-eval "$(command gcm shell-init zsh)"
+# Uses `command gcm` to bypass Oh My Zsh's `alias gcm='git checkout ...'` on load,
+# then automatically unaliases gcm/gsw/gauth in your interactive session.
+eval "$(command gcm shell-init zsh)"   # or: bash
 ```
 
-For `fish` (`~/.config/fish/config.fish`):
+For **Fish** (`~/.config/fish/config.fish`):
 
 ```fish
 gcm shell-init fish | source
 ```
 
+Optional prompt integration (displays `[gcm:<profile>]`):
+
+```bash
+PS1='$(gcm_prompt_info) '"$PS1"
+```
+
+---
+
 ## Configuration
+
+`gcm` stores **zero secrets** in its own config — all tokens stay inside `gcloud`'s credential store and isolated ADC JSONs.
 
 | Path / Variable | Type / Default | Purpose |
 |---|---|---|
-| `~/.config/gcm/profiles.toml` | TOML (`0600`) | Managed profile definitions (no secrets stored) |
+| `~/.config/gcm/profiles.toml` | TOML (`0600`) | Managed profile definitions (universe, auth mode, project, region/zone) |
 | `~/.config/gcloud/adc-profiles/<profile>/application_default_credentials.json` | JSON (`0600`) | Isolated ADC credentials per profile |
-| `CLOUDSDK_ACTIVE_CONFIG_NAME` | env (set by `gsw`) | Active `gcloud` named configuration for current shell |
-| `GOOGLE_APPLICATION_CREDENTIALS` | env (set by `gsw`) | Isolated ADC file path for current shell |
-| `GOOGLE_CLOUD_UNIVERSE_DOMAIN` | env (set/unset by `gsw`) | Sovereign universe domain; unset on `googleapis.com` |
-| `GOOGLE_BILLING_PROJECT` / `USER_PROJECT_OVERRIDE` | env (optional) | Billing project override for ADC/client libraries |
-| `GCM_PROFILE` | env (set by `gsw`) | Active `gcm` profile name for shell prompt integration |
+| `CLOUDSDK_ACTIVE_CONFIG_NAME` | env (set by `gsw`) | Active `gcloud` named configuration for the current shell |
+| `GOOGLE_APPLICATION_CREDENTIALS` | env (set by `gsw`) | Isolated ADC file path for the current shell |
+| `GOOGLE_CLOUD_UNIVERSE_DOMAIN` | env (set/unset by `gsw`) | Sovereign universe domain; explicitly unset on `googleapis.com` |
+| `CLOUDSDK_CORE_UNIVERSE_DOMAIN` | env (unset by `gsw`) | Cleared to prevent shadowing `CLOUDSDK_ACTIVE_CONFIG_NAME` |
+| `GOOGLE_BILLING_PROJECT` / `USER_PROJECT_OVERRIDE` | env (optional) | Billing project override when configured for the profile |
+| `GCM_PROFILE` | env (set by `gsw`) | Active `gcm` profile name for prompt integration |
+
+---
 
 ## Usage
 
+### 1. Migrate Existing `gcloud` Configurations
+
 ```bash
-# Import existing gcloud configurations and legacy ADC files
+# Non-destructively imports config_* and *_default_credentials.json
 gcm import
+```
 
-# Create a profile interactively or via flags
+### 2. Onboard a New Account or Sovereign Org
+
+```bash
+# Interactive wizard (guides you through universe, WIF/classic, project, region)
+gcm create
+
+# Or non-interactive flag mode
 gcm create --name work --universe gcp --auth-mode classic --project my-gcp-project
-gcm create --name s3ns-prod --universe s3ns --wif-login-config ~/.config/gcm/wif-s3ns.json --project s3ns:my-project
+gcm create --name s3ns-prod --universe s3ns \
+  --wif-login-config ~/.config/gcloud/wif-login-s3ns.json \
+  --project s3ns:my-project --quota-project s3ns:my-project
+```
 
-# Authenticate CLI and isolated ADC
-gcm auth work
+### 3. Daily Switching & Smart Authentication
 
-# Switch active profile in the current shell only
+```bash
+# Terminal A: work on S3NS
+gauth s3ns-prod          # logs in only what's expired (CLI / ADC), then switches
+gsw s3ns-prod            # instant per-shell switch
+
+# Terminal B: simultaneously work on Public GCP without touching Terminal A
 gsw work
 
-# Emit shell exports directly (optionally updating global gcloud/ADC state)
-gcm env work --shell zsh
-gcm env work --global
+# Explicitly update global defaults too (for IDEs / GUI tools)
+gsw work --global
 
-# Inspect profile status and run diagnostics
-gcm status
-gcm status --json --live
-gcm doctor
-
-# Remove a managed profile
-gcm remove work
+# Force re-auth or target only CLI / ADC
+gcm auth s3ns-prod --force
+gcm auth s3ns-prod --adc-only
 ```
+
+### 4. Status & Troubleshooting
+
+```bash
+gcm status               # aligned overview of all profiles
+gcm status --live        # probes live CLI and ADC token validity
+gcm status --json        # machine-readable output
+gcm doctor               # checks split-brain, env shadowing, permissions, WIF JSONs
+gcm remove old-profile   # removes profile & isolated ADC (--delete-gcloud-config optional)
+```
+
+---
 
 ## Testing
 
-Run formatting, linting, strict type-checking, and the test suite with coverage gate (`>= 85%`):
+Run formatting, linting, strict type-checking, and tests with the 85% coverage gate:
 
 ```bash
+uv sync --locked
 uv run ruff format --check .
 uv run ruff check .
 uv run mypy .
 uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85
 ```
+
+---
 
 ## CI/CD
 
@@ -109,22 +193,29 @@ uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-u
 - **Release (`.github/workflows/release.yml`)**: triggered on `v*.*.*` tags; verifies the tagged commit passed `ci.yml` on `main`, checks `pyproject.toml` version and `CHANGELOG.md`, builds `dist/` with no cache restore, generates SLSA v1.0 Build L2 provenance via `actions/attest`, and publishes a GitHub Release inside the `release` environment.
 - **Dependabot (`.github/dependabot.yml`)**: weekly updates with a 7-day cooldown for `github-actions` and `uv`.
 
+---
+
 ## Security
 
-- Credentials and refresh tokens are never logged, printed, or stored in `profiles.toml`.
-- `profiles.toml` and isolated ADC files are written atomically with `0600` permissions inside `0700` directories; symlinks are rejected.
-- All `gcloud` subprocesses execute with `shell=False`, `argv` lists, and explicit timeouts.
-- WIF login configs are validated for HTTPS endpoints and matching universe/web domains.
+- **No secrets stored or logged**: refresh tokens and access tokens never enter `profiles.toml`, logs, or stdout (liveness probes use `subprocess.DEVNULL`).
+- **Strict file hygiene**: `profiles.toml`, lockfiles, and isolated ADC files are written atomically with `0600` permissions inside `0700` directories; symlinks are refused (`O_NOFOLLOW`).
+- **Hardened execution & parsing**: `shell=False` with scrubbed subprocess environments, strict `shlex.quote` / `fish` escaping, `urlparse` HTTPS/domain verification on WIF JSONs (rejecting `credential_source.executable`), and read-only SQLite projections (`account_id`, `token_expiry` only).
+
+---
 
 ## Contributing
 
-1. Fork/branch from `main` using `feat/<name>` or `fix/<name>`.
-2. Follow TDD: write a failing test first, implement the minimal change, and ensure `ruff`, `mypy`, and `pytest --cov` pass.
+1. Fork and branch from `main` using `feat/<name>` or `fix/<name>`.
+2. Follow TDD: write a failing test first, implement the minimal change, and verify `ruff`, `mypy`, and `pytest --cov` pass.
 3. Use Conventional Commits (`feat(cli): ...`, `fix(store): ...`).
+
+---
 
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md).
+
+---
 
 ## License
 
