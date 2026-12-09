@@ -79,7 +79,7 @@ def test_profile_defaults_for_optional_fields(sample_classic_profile: Profile) -
     [
         ("gcp", "googleapis.com", "", "cloud.google.com", False),
         ("s3ns", "s3nsapis.fr", "s3ns", "s3nscloud.fr", True),
-        ("s3ns-qual", "qs3nsapis.fr", "s3ns", "qs3nscloud.fr", True),
+        ("s3ns-qual", "qs3nsapis.fr", "q-s3ns", "qs3nscloud.fr", True),
         ("gcd-berlin", "apis-berlin-build0.goog", "eu0", "berlin-build0.goog", True),
     ],
 )
@@ -106,7 +106,8 @@ def test_universe_presets_keep_prefix_and_domain_independent() -> None:
     s3ns_qual = get_preset("s3ns-qual")
     gcd_berlin = get_preset("gcd-berlin")
 
-    assert s3ns.project_prefix == s3ns_qual.project_prefix == "s3ns"
+    assert s3ns.project_prefix == "s3ns"
+    assert s3ns_qual.project_prefix == "q-s3ns"
     assert s3ns.universe_domain != s3ns_qual.universe_domain
     assert gcd_berlin.project_prefix == "eu0"
     assert "eu0" not in gcd_berlin.universe_domain

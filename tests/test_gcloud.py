@@ -14,6 +14,7 @@ import pytest
 from gcloud_config_manager.errors import AuthError, GcloudError
 from gcloud_config_manager.gcloud import (
     GcloudAdapter,
+    ProjectProbeStatus,
     read_cached_token_expiries,
     read_credential_accounts,
     scrubbed_gcloud_env,
@@ -266,6 +267,7 @@ def test_impersonate_service_account_in_adc_and_named_config(tmp_path: Path) -> 
         sa,
         "--configuration",
         "s3ns-thp",
+        "--quiet",
     ] in [c[0] for c in runner.calls]
 
     runner.calls.clear()
@@ -294,4 +296,82 @@ def test_scrubbed_env_strips_registry_auth_and_sovereign_sets_unrecognized_regis
         "true",
         "--configuration",
         "s3ns-thp",
+        "--quiet",
     ] in [c[0] for c in runner.calls]
+    assert [
+        "gcloud",
+        "config",
+        "set",
+        "billing/quota_project",
+        "s3ns:thp-admin-tools",
+        "--configuration",
+        "s3ns-thp",
+        "--quiet",
+    ] in [c[0] for c in runner.calls]
+    # Config sets run offline with CLOUDSDK_CORE_ACCOUNT="" so expired WIF tokens don't block
+    set_calls = [c for c in runner.calls if c[0][:3] == ["gcloud", "config", "set"]]
+    assert set_calls and all(c[1].get("CLOUDSDK_CORE_ACCOUNT") == "" for c in set_calls)
+
+
+def test_ensure_named_config_unsets_cleared_properties_and_probes_project_access(
+    tmp_path: Path,
+) -> None:
+    store = ProfileStore(GcmPaths(tmp_path / "gcm", tmp_path / "gcloud"))
+    cfg_file = store.paths.gcloud_config_dir / "configurations" / "config_s3ns-thp"
+    cfg_file.parent.mkdir(parents=True)
+    cfg_file.write_text(
+        "[core]\nproject = s3ns:old\n[billing]\nquota_project = s3ns:old\n",
+        encoding="utf-8",
+    )
+    p = Profile(
+        name="thp",
+        gcloud_config="s3ns-thp",
+        universe_domain="s3nsapis.fr",
+        project_prefix="s3ns",
+        auth_mode=AuthMode.WIF,
+        wif_login_config=_s3ns_profile(tmp_path).wif_login_config,
+    )
+    runner = FakeRunner()
+    adapter = GcloudAdapter(store=store, runner=runner)
+    adapter.ensure_named_config(p)
+    argvs = [c[0] for c in runner.calls]
+    assert [
+        "gcloud",
+        "config",
+        "unset",
+        "core/project",
+        "--configuration",
+        "s3ns-thp",
+        "--quiet",
+    ] in argvs
+    assert [
+        "gcloud",
+        "config",
+        "unset",
+        "billing/quota_project",
+        "--configuration",
+        "s3ns-thp",
+        "--quiet",
+    ] in argvs
+
+    probe_runner = FakeRunner(
+        [
+            CommandResult(returncode=0, stdout="s3ns:ok\n", stderr=""),
+            CommandResult(
+                returncode=1, stdout="", stderr="The resource 'projects/x' was not found"
+            ),
+            CommandResult(returncode=1, stdout="", stderr="PERMISSION_DENIED: 403 forbidden"),
+            CommandResult(
+                returncode=1, stdout="", stderr="invalid_grant: Refresh token has expired"
+            ),
+            CommandResult(returncode=1, stdout="", stderr="network unreachable"),
+        ]
+    )
+    probe_adapter = GcloudAdapter(store=store, runner=probe_runner)
+    assert probe_adapter.probe_project_access(p, "s3ns:ok-proj") == ProjectProbeStatus.OK
+    assert probe_adapter.probe_project_access(p, "s3ns:missing") == ProjectProbeStatus.NOT_FOUND
+    assert (
+        probe_adapter.probe_project_access(p, "s3ns:denied") == ProjectProbeStatus.PERMISSION_DENIED
+    )
+    assert probe_adapter.probe_project_access(p, "s3ns:expired") == ProjectProbeStatus.TOKEN_EXPIRED
+    assert probe_adapter.probe_project_access(p, "s3ns:err-proj") == ProjectProbeStatus.ERROR

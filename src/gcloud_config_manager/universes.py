@@ -32,7 +32,7 @@ _PRESETS: dict[str, UniversePreset] = {
     "s3ns-qual": UniversePreset(
         name="s3ns-qual",
         universe_domain="qs3nsapis.fr",
-        project_prefix="s3ns",
+        project_prefix="q-s3ns",
         web_domain="qs3nscloud.fr",
         requires_wif=True,
         allowed_registry_domains=("qs3nsregistry.fr", "s3nsregistry.fr"),

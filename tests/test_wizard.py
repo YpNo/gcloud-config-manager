@@ -324,6 +324,7 @@ def test_update_profile_updates_store_and_syncs_gcloud_config(tmp_path: Path) ->
         "s3ns:new-proj",
         "--configuration",
         "s3ns-thp",
+        "--quiet",
     ] in runner.calls
     assert [
         "gcloud",
@@ -333,6 +334,7 @@ def test_update_profile_updates_store_and_syncs_gcloud_config(tmp_path: Path) ->
         "u-france-east1-b",
         "--configuration",
         "s3ns-thp",
+        "--quiet",
     ] in runner.calls
 
 

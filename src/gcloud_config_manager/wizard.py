@@ -28,7 +28,7 @@ from gcloud_config_manager.validation import (
 
 _DEFAULT_REGIONS: dict[str, tuple[str, str]] = {
     "s3nsapis.fr": ("u-france-east1", "u-france-east1-c"),
-    "qs3nsapis.fr": ("u-france-east1", "u-france-east1-c"),
+    "qs3nsapis.fr": ("u-france-east1q", "u-france-east1q-b"),
     "apis-berlin-build0.goog": ("u-germany-northeast1", "u-germany-northeast1-a"),
 }
 
@@ -530,6 +530,8 @@ def update_profile(
     if request.clear_registries and request.registries is not None:
         raise ValidationError("Cannot combine --registry and --clear-registries")
     current = store.get(name)
+    preset = find_preset_by_domain(current.universe_domain)
+    synced_prefix = preset.project_prefix if preset is not None else current.project_prefix
     new_registries: tuple[str, ...] = (
         ()
         if request.clear_registries
@@ -540,7 +542,7 @@ def update_profile(
             name=current.name,
             gcloud_config=current.gcloud_config,
             universe_domain=current.universe_domain,
-            project_prefix=current.project_prefix,
+            project_prefix=synced_prefix,
             auth_mode=current.auth_mode,
             project=_opt_update_str(request.project, current.project),
             quota_project=_opt_update_str(request.quota_project, current.quota_project),
