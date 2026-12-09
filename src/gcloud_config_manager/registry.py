@@ -26,6 +26,13 @@ class RegistryAuthResult:
     auth_file: Path | None = None
 
 
+def has_resolvable_registry(profile: Profile) -> bool:
+    """Return True when ``profile`` has explicit registries or a preset-backed region."""
+    if profile.registries:
+        return True
+    return bool(profile.region and find_preset_by_domain(profile.universe_domain))
+
+
 def resolve_registries(
     profile: Profile,
     explicit_registries: Sequence[str] = (),
