@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
+### Added
+- Batch token refresh via `gcm auth --all` (`gauth --all`) and `gcm docker-auth --all`, supporting `--universe <preset|domain>`, repeatable `--exclude <profile>`, `--fail-fast`, and `--docker` / `--no-docker` overrides.
+- Default `EXISTING` registry refresh policy on `gcm auth --all`: refreshes Artifact Registry auth for profiles that already have `~/.config/gcloud/registry-auth/<profile>.json`, runs upfront container engine detection, prints a per-profile step-by-step summary table (`OK`, `CACHED`, `SKIPPED`, `FAILED`), and exits `1` if any profile fails.
+- Scoped `gauth` shell hook refresh of the active `$GCM_PROFILE` via `-- "$GCM_PROFILE"` strictly when `--all` is passed without `-h`/`--help`.
+
+### Changed
+- Package `__version__` is now resolved dynamically from installed metadata via `importlib.metadata` (falling back to `"0.0.0+unknown"` when distribution metadata is unavailable).
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

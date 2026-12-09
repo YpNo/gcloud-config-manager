@@ -273,6 +273,10 @@ class ProfileStore:
     def registry_auth_file_for(self, name: str) -> Path:
         """Return the confined isolated REGISTRY_AUTH_FILE path without mutating disk."""
         validate_profile_name(name)
+        if self.paths.registry_auth_dir.is_symlink():
+            raise ValidationError(
+                f"Registry auth directory cannot be a symlink: {self.paths.registry_auth_dir}"
+            )
         candidate = self.paths.registry_auth_dir / f"{name}.json"
         validate_safe_path(candidate, base=self.paths.registry_auth_dir)
         if candidate.is_symlink():

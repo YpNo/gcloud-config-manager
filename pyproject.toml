@@ -1,6 +1,6 @@
 [project]
 name = "gcloud-config-manager"
-version = "0.3.0"
+version = "0.4.0"
 description = "Multi-account and multi-organization Google Cloud SDK (gcloud) configuration manager"
 license = "Apache-2.0"
 requires-python = ">=3.12"

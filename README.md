@@ -54,7 +54,7 @@ Working across multiple Google Cloud organizations and sovereign universes with 
 - `validation.py` / `store.py` — Strict allowlist validation, `urlparse` WIF JSON checks, `O_NOFOLLOW` symlink refusal, `fcntl.flock` locking, and atomic `0600` TOML persistence (`~/.config/gcm/profiles.toml`).
 - `ports.py` / `gcloud.py` / `registry.py` — `shell=False` subprocess runner with scrubbed `CLOUDSDK_*`/`GOOGLE_*`/`REGISTRY_AUTH_FILE` env, read-only SQLite metadata inspection, isolated ADC auth, and Podman/Docker Artifact Registry authentication.
 - `shell.py` — Safe `zsh`, `bash`, and `fish` env emitters (`shlex.quote` / dedicated `fish` escaper) and shell hooks (`gsw`, `gauth`, `gcm_prompt_info`).
-- `wizard.py` / `diagnostics.py` / `cli.py` — Interactive `create`/`import`/`remove` flows, `status`/`doctor` diagnostics, and `argparse` entrypoint.
+- `wizard.py` / `batch.py` / `diagnostics.py` / `cli.py` — Interactive `create`/`import`/`remove` flows, batch `--all` authentication orchestration, `status`/`doctor` diagnostics, and `argparse` entrypoint.
 
 ---
 
@@ -188,7 +188,16 @@ gcm docker-auth s3ns-prod --global   # writes ~/.config/containers/auth.json ins
 # Persist default registries on a profile (overrides region-derived default)
 gcm set s3ns-prod --registry u-france-east1-docker.s3nsregistry.fr
 gcm set s3ns-prod --clear-registries
+
+# Batch-refresh all profiles (or filter by universe / exclusions)
+gauth --all                                                         # refreshes CLI, ADC, and existing registry-auth/<profile>.json files
+gauth --all --docker                                                # forces Artifact Registry refresh for every matched profile
+gauth --all --no-docker                                             # skips Artifact Registry refresh
+gauth --all --universe s3ns --exclude s3ns-sandbox --fail-fast      # filter by universe preset/domain, exclude profiles, stop on first error
+gcm docker-auth --all                                               # refreshes Artifact Registry auth for all profiles
 ```
+
+> **Note (Docker-only hosts):** By default, `gcm auth --all` (`gauth --all`) only refreshes Artifact Registry auth for profiles that already have an isolated `~/.config/gcloud/registry-auth/<profile>.json` file (created by Podman). On Docker-only hosts without `registry-auth/<profile>.json`, pass `--docker` (`gauth --all --docker`) or run `gcm docker-auth --all`.
 
 ### 5. Inspect, Update & Troubleshoot
 

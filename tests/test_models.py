@@ -1,9 +1,11 @@
 """Unit tests for errors, domain models, and universe presets."""
 
 from dataclasses import FrozenInstanceError
+from importlib import metadata
 
 import pytest
 
+import gcloud_config_manager
 from gcloud_config_manager.errors import (
     AuthError,
     GcloudError,
@@ -136,3 +138,21 @@ def test_universe_presets_expose_explicit_registry_domains() -> None:
     )
     assert get_preset("s3ns-qual").registry_domain == "qs3nsregistry.fr"
     assert get_preset("gcd-berlin").allowed_registry_domains == ("pkg-berlin-build0.goog",)
+
+
+def test_package_version_matches_installed_metadata() -> None:
+    """Package __version__ dynamically reflects installed package metadata (0.4.0)."""
+    assert gcloud_config_manager.__version__ == metadata.version("gcloud-config-manager")
+    assert gcloud_config_manager.__version__ == "0.4.0"
+
+
+def test_package_version_falls_back_when_package_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_resolve_version returns 0.0.0+unknown when distribution metadata is missing."""
+
+    def _raise_not_found(_name: str) -> str:
+        raise metadata.PackageNotFoundError("gcloud-config-manager")
+
+    monkeypatch.setattr(gcloud_config_manager, "version", _raise_not_found)
+    assert gcloud_config_manager._resolve_version() == "0.0.0+unknown"

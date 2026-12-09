@@ -128,10 +128,19 @@ def _render_fish_init(quoted_bin: str, *, auto_switch: bool) -> str:
         f"function gauth\n"
         f"    command {quoted_bin} auth $argv\n"
         f"    or return $status\n"
+        f"    if contains -- -h $argv; or contains -- --help $argv\n"
+        f"        return 0\n"
+        f"    end\n"
         f"    if test (count $argv) -ge 1; and not string match -q -- '-*' $argv[1]\n"
-        f"        set -l out (command {quoted_bin} env --shell fish $argv[1])\n"
+        f"        set -l out (command {quoted_bin} env --shell fish -- $argv[1])\n"
         f"        or return $status\n"
         f"        printf '%s\\n' $out | source\n"
+        f"    else if contains -- --all $argv; and set -q GCM_PROFILE; "
+        f'and test -n "$GCM_PROFILE"\n'
+        f"        set -l out (command {quoted_bin} env --shell fish -- "
+        f'"$GCM_PROFILE" 2>/dev/null)\n'
+        f"        and printf '%s\\n' $out | source\n"
+        f"        return 0\n"
         f"    end\n"
         f"end\n\n"
         f"function gcm_prompt_info\n"
@@ -197,10 +206,21 @@ def render_shell_init(
         f"}}\n\n"
         f"function gauth {{\n"
         f'  command {quoted_bin} auth "$@" || return $?\n'
+        f"  local out has_all=0 arg\n"
+        f'  for arg in "$@"; do\n'
+        f'    case "$arg" in\n'
+        f"      -h|--help) return 0 ;;\n"
+        f"      --all) has_all=1 ;;\n"
+        f"    esac\n"
+        f"  done\n"
         f'  if [ "$#" -ge 1 ] && [ "${{1#-}}" = "$1" ]; then\n'
-        f"    local out\n"
-        f'    out="$(command {quoted_bin} env --shell {shell_flag} "$1")" || return $?\n'
+        f'    out="$(command {quoted_bin} env --shell {shell_flag} -- "$1")" || return $?\n'
         f'    eval "$out"\n'
+        f"    return 0\n"
+        f"  fi\n"
+        f'  if [ "$has_all" -eq 1 ] && [ -n "${{GCM_PROFILE:-}}" ]; then\n'
+        f'    out="$(command {quoted_bin} env --shell {shell_flag} -- "$GCM_PROFILE" 2>/dev/null)" '
+        f'&& eval "$out" || true\n'
         f"  fi\n"
         f"}}\n\n"
         f"function gcm_prompt_info {{\n"
