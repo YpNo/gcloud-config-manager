@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -121,6 +122,23 @@ def _mint_access_token(profile: Profile, runner: CommandRunner) -> str:
     return token
 
 
+def _chmod_private_regular(path: Path) -> None:
+    """Enforce ``0o600`` on ``path`` using ``O_NOFOLLOW`` and ``fchmod`` to avoid TOCTOU."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise ValidationError(f"Registry auth file cannot be a symlink: {path}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValidationError(f"Registry auth file must be a regular file: {path}")
+        os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+
+
 def _login_podman(
     profile: Profile,
     registries: Sequence[str],
@@ -146,10 +164,7 @@ def _login_podman(
             raise AuthError(f"podman login failed for {host!r} (exit {res.returncode})")
 
     if not global_mode:
-        if auth_file.is_symlink():
-            raise ValidationError(f"Registry auth file cannot be a symlink: {auth_file}")
-        if auth_file.is_file():
-            os.chmod(auth_file, 0o600)
+        _chmod_private_regular(auth_file)
         return auth_file
     return None
 

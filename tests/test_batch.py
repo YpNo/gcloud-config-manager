@@ -234,6 +234,10 @@ def test_select_profiles_hostile_and_empty_filters_fail_fast(tmp_path: Path) -> 
     empty_store = ProfileStore(GcmPaths(tmp_path / "empty-gcm", tmp_path / "empty-gcloud"))
     with pytest.raises(StoreError):
         select_profiles(empty_store)
+    with pytest.raises(ValidationError):
+        select_profiles(empty_store, universe="bad domain!")
+    with pytest.raises(ValidationError):
+        select_profiles(empty_store, exclude=("../evil",))
 
     store = _seed_profiles(tmp_path)
     with pytest.raises(StoreError):
@@ -476,3 +480,49 @@ def test_batch_hostile_guards_upfront_engine_symlink_and_stale_authfile(tmp_path
     assert by_name["thp"].error is not None and "symlink" in by_name["thp"].error.lower()
     assert by_name["thp300"].outcome == ProfileRefreshOutcome.FAILED
     assert by_name["thp300"].error is not None and "--region" in by_name["thp300"].error
+
+
+def test_batch_docker_failure_fail_fast_both_engines_and_symlink_dir(tmp_path: Path) -> None:
+    store = _seed_profiles(tmp_path)
+    store.delete("qual")
+    # Real Docker + Podman -> ContainerEngine.BOTH resolved once upfront
+    runner = _BatchFakeRunner(
+        cli_valid={"s3ns-io", "s3ns-thp", "s3ns-thp300"},
+        fail_podman_hosts={"europe-west1-docker.pkg.dev"},
+        docker_version_stdout="Docker version 27.3.1\n",
+    )
+
+    rep_cont = refresh_all_registries(
+        store,
+        runner,
+        engine=ContainerEngine.AUTO,
+        fail_fast=False,
+        which=lambda cmd: f"/usr/bin/{cmd}" if cmd in {"podman", "docker"} else None,
+    )
+    assert runner.docker_version_calls == 1
+    assert rep_cont.has_failures is True
+    assert [r.profile for r in rep_cont.results] == ["io", "thp", "thp300"]
+    assert rep_cont.results[0].outcome == ProfileRefreshOutcome.FAILED
+    assert rep_cont.results[1].outcome == ProfileRefreshOutcome.OK
+    assert any("configure-docker" in c for c in runner.calls)
+
+    rep_ff = refresh_all_registries(
+        store,
+        runner,
+        engine=ContainerEngine.AUTO,
+        fail_fast=True,
+        which=lambda cmd: f"/usr/bin/{cmd}" if cmd in {"podman", "docker"} else None,
+    )
+    assert rep_ff.has_failures is True
+    assert [r.profile for r in rep_ff.results] == ["io"]
+
+    # Symlinked registry-auth parent directory is rejected fail-closed
+    sym_root = tmp_path / "sym"
+    sym_root.mkdir()
+    store_sym = _seed_profiles(sym_root)
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    store_sym.paths.registry_auth_dir.parent.mkdir(parents=True, exist_ok=True)
+    store_sym.paths.registry_auth_dir.symlink_to(outside_dir)
+    with pytest.raises(ValidationError):
+        store_sym.registry_auth_file_for("io")

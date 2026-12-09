@@ -412,34 +412,41 @@ def _handle_docker_auth(
     return 0
 
 
+def _handle_auth_all(
+    args: argparse.Namespace,
+    store: ProfileStore,
+    adapter: GcloudAdapter,
+    engine: ContainerEngine,
+) -> int:
+    policy = (
+        DockerRefreshPolicy.ALL
+        if args.docker is True
+        else (DockerRefreshPolicy.NONE if args.docker is False else DockerRefreshPolicy.EXISTING)
+    )
+    report = refresh_all_auth(
+        store,
+        adapter,
+        force=args.force,
+        cli_only=args.cli_only,
+        adc_only=args.adc_only,
+        docker_policy=policy,
+        engine=engine,
+        universe=args.universe,
+        exclude=tuple(args.exclude or ()),
+        fail_fast=args.fail_fast,
+        on_profile_start=_print_batch_progress,
+    )
+    print(format_batch_report(report, include_auth_cols=True))
+    return 1 if report.has_failures else 0
+
+
 def _handle_auth(args: argparse.Namespace, store: ProfileStore, adapter: GcloudAdapter) -> int:
     _validate_batch_target(args)
     if args.docker is False and args.engine is not None:
         raise ValidationError("Cannot combine --engine with --no-docker")
     engine = ContainerEngine(args.engine) if args.engine is not None else ContainerEngine.AUTO
     if args.all_profiles:
-        policy = (
-            DockerRefreshPolicy.ALL
-            if args.docker is True
-            else (
-                DockerRefreshPolicy.NONE if args.docker is False else DockerRefreshPolicy.EXISTING
-            )
-        )
-        report = refresh_all_auth(
-            store,
-            adapter,
-            force=args.force,
-            cli_only=args.cli_only,
-            adc_only=args.adc_only,
-            docker_policy=policy,
-            engine=engine,
-            universe=args.universe,
-            exclude=tuple(args.exclude or ()),
-            fail_fast=args.fail_fast,
-            on_profile_start=_print_batch_progress,
-        )
-        print(format_batch_report(report, include_auth_cols=True))
-        return 1 if report.has_failures else 0
+        return _handle_auth_all(args, store, adapter, engine)
 
     if args.adc_only and args.docker is True:
         raise AuthError("Cannot combine --adc-only and --docker (CLI token required)")

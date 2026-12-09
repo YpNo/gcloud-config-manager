@@ -193,13 +193,11 @@ def test_render_shell_init_gauth_all_refreshes_active_profile_and_guards_help(
     fish_init = render_shell_init(ShellKind.FISH)
 
     assert '-- "$GCM_PROFILE"' in zsh_init
+    assert "contains -- -h $argv; or contains -- --help $argv" in fish_init
     assert "contains -- --all $argv" in fish_init
-    assert "not contains -- -h $argv" in fish_init
-    assert "not contains -- --help $argv" in fish_init
     assert '-- "$GCM_PROFILE"' in fish_init
 
-    # Execute generated bash gauth function with a stub gcm binary to verify real behavior
-    bash_bin = shutil.which("bash") or "/bin/bash"
+    # Execute generated bash and zsh gauth functions with a stub gcm binary
     log_file = tmp_path / "calls.log"
     expected_auth = tmp_path / "thp.json"
     stub = tmp_path / "gcm-stub"
@@ -209,56 +207,59 @@ def test_render_shell_init_gauth_all_refreshes_active_profile_and_guards_help(
         'if [ "$1" = "env" ]; then\n'
         "  shift 3\n"
         '  if [ "$1" = "--" ]; then shift; fi\n'
-        '  case "$1" in -*) exit 2 ;; esac\n'
+        '  case "$1" in -*|deleted) exit 2 ;; esac\n'
         f'  printf "export REGISTRY_AUTH_FILE={tmp_path}/%s.json\\n" "$1"\n'
         "fi\n"
         "exit 0\n",
         encoding="utf-8",
     )
     stub.chmod(stat.S_IRWXU)
-    bash_init = render_shell_init(ShellKind.BASH, gcm_bin=str(stub))
 
-    # 1. gauth --all with GCM_PROFILE=thp refreshes REGISTRY_AUTH_FILE
-    script_all = (
-        f"{bash_init}\n"
-        "export GCM_PROFILE=thp\n"
-        "gauth --all --docker\n"
-        'printf "%s" "$REGISTRY_AUTH_FILE"'
-    )
-    run_all = subprocess.run(  # noqa: S603
-        [bash_bin, "-c", script_all],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert run_all.stdout == str(expected_auth)
+    for shell_kind in (ShellKind.BASH, ShellKind.ZSH):
+        shell_bin = shutil.which(shell_kind.value)
+        if shell_bin is None:
+            continue
+        init_script = render_shell_init(shell_kind, gcm_bin=str(stub))
 
-    # 2. gauth --help and gauth --force other must NOT call gcm env on GCM_PROFILE
-    log_file.write_text("", encoding="utf-8")
-    subprocess.run(  # noqa: S603
-        [
-            bash_bin,
-            "-c",
-            f"{bash_init}\nexport GCM_PROFILE=thp\ngauth --help\ngauth --force other\n",
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    logged = log_file.read_text(encoding="utf-8").splitlines()
-    assert logged == ["auth --help", "auth --force other"]
+        # 1. gauth --all with GCM_PROFILE=thp refreshes REGISTRY_AUTH_FILE and exits 0
+        script_all = (
+            f"{init_script}\n"
+            "export GCM_PROFILE=thp\n"
+            "gauth --all --docker\n"
+            "rc=$?\n"
+            'printf "%s|%s" "$rc" "$REGISTRY_AUTH_FILE"'
+        )
+        run_all = subprocess.run(  # noqa: S603
+            [shell_bin, "-c", script_all], capture_output=True, text=True, check=True
+        )
+        assert run_all.stdout == f"0|{expected_auth}"
 
-    # 3. Crafted GCM_PROFILE=--global is passed after -- and rejected (no export)
-    script_crafted = (
-        f"{bash_init}\n"
-        "export GCM_PROFILE=--global\n"
-        "gauth --all\n"
-        'printf "%s" "${REGISTRY_AUTH_FILE:-}"'
-    )
-    run_crafted = subprocess.run(  # noqa: S603
-        [bash_bin, "-c", script_crafted],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert run_crafted.stdout == ""
+        # 2. gauth --help, gauth thp --help, gauth --force other must NOT call gcm env
+        log_file.write_text("", encoding="utf-8")
+        subprocess.run(  # noqa: S603
+            [
+                shell_bin,
+                "-c",
+                f"{init_script}\nexport GCM_PROFILE=thp\n"
+                "gauth --help\ngauth thp --help\ngauth --force other\n",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        logged = log_file.read_text(encoding="utf-8").splitlines()
+        assert logged == ["auth --help", "auth thp --help", "auth --force other"]
+
+        # 3. Stale or crafted GCM_PROFILE exits 0 on gauth --all without exporting
+        for bad_profile in ("deleted", "--global"):
+            script_bad = (
+                f"{init_script}\n"
+                f"export GCM_PROFILE={bad_profile}\n"
+                "gauth --all\n"
+                "rc=$?\n"
+                'printf "%s|%s" "$rc" "${REGISTRY_AUTH_FILE:-}"'
+            )
+            run_bad = subprocess.run(  # noqa: S603
+                [shell_bin, "-c", script_bad], capture_output=True, text=True, check=True
+            )
+            assert run_bad.stdout == "0|"

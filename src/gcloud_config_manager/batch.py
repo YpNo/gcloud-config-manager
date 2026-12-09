@@ -78,14 +78,15 @@ def select_profiles(
     exclude: Sequence[str] = (),
 ) -> list[Profile]:
     """Select and deterministically sort managed profiles matching optional filters."""
+    target_domain = _resolve_universe_filter(universe) if universe is not None else None
+    validated_excludes = [validate_profile_name(raw_name) for raw_name in exclude]
+
     loaded = store.load()
     if not loaded:
         raise StoreError("No managed profiles found. Run 'gcm create' or 'gcm import' first.")
 
-    target_domain = _resolve_universe_filter(universe) if universe is not None else None
     excluded: set[str] = set()
-    for raw_name in exclude:
-        valid_name = validate_profile_name(raw_name)
+    for valid_name in validated_excludes:
         if valid_name not in loaded:
             raise ValidationError(f"Unknown profile in --exclude: {valid_name!r}")
         excluded.add(valid_name)
@@ -143,12 +144,11 @@ def _refresh_profile_registry(
     engine: ContainerEngine,
     *,
     adc_only: bool,
+    which: Callable[[str], str | None],
 ) -> str:
     if policy == DockerRefreshPolicy.NONE or adc_only:
         return "skipped"
     reg_file = store.registry_auth_file_for(profile.name)
-    if reg_file.is_symlink():
-        raise ValidationError(f"Registry auth file cannot be a symlink: {reg_file}")
     if policy == DockerRefreshPolicy.EXISTING:
         if not reg_file.is_file():
             return "skipped"
@@ -159,8 +159,26 @@ def _refresh_profile_registry(
             )
     elif not has_resolvable_registry(profile):
         return "skipped"
-    authenticate_registry(store, runner, profile, engine=engine, global_mode=False)
+    authenticate_registry(store, runner, profile, engine=engine, global_mode=False, which=which)
     return "authenticated"
+
+
+def _failed_result(
+    profile: Profile,
+    cli_state: str,
+    adc_state: str,
+    registry_state: str,
+    exc: GcmError,
+) -> ProfileRefreshResult:
+    return ProfileRefreshResult(
+        profile.name,
+        profile.universe_domain,
+        cli_state,
+        adc_state,
+        registry_state,
+        ProfileRefreshOutcome.FAILED,
+        str(exc),
+    )
 
 
 def _step_cli(adapter: GcloudAdapter, profile: Profile, *, force: bool, adc_only: bool) -> str:
@@ -191,47 +209,30 @@ def _refresh_one_auth(
     adc_only: bool,
     docker_policy: DockerRefreshPolicy,
     engine: ContainerEngine,
+    which: Callable[[str], str | None],
 ) -> ProfileRefreshResult:
     try:
         cli_state = _step_cli(adapter, profile, force=force, adc_only=adc_only)
     except GcmError as exc:
-        return ProfileRefreshResult(
-            profile.name,
-            profile.universe_domain,
-            "failed",
-            "skipped",
-            "skipped",
-            ProfileRefreshOutcome.FAILED,
-            str(exc),
-        )
+        return _failed_result(profile, "failed", "skipped", "skipped", exc)
 
     try:
         adc_state = _step_adc(adapter, profile, force=force, cli_only=cli_only)
     except GcmError as exc:
-        return ProfileRefreshResult(
-            profile.name,
-            profile.universe_domain,
-            cli_state,
-            "failed",
-            "skipped",
-            ProfileRefreshOutcome.FAILED,
-            str(exc),
-        )
+        return _failed_result(profile, cli_state, "failed", "skipped", exc)
 
     try:
         reg_state = _refresh_profile_registry(
-            store, adapter.runner, profile, docker_policy, engine, adc_only=adc_only
+            store,
+            adapter.runner,
+            profile,
+            docker_policy,
+            engine,
+            adc_only=adc_only,
+            which=which,
         )
     except GcmError as exc:
-        return ProfileRefreshResult(
-            profile.name,
-            profile.universe_domain,
-            cli_state,
-            adc_state,
-            "failed",
-            ProfileRefreshOutcome.FAILED,
-            str(exc),
-        )
+        return _failed_result(profile, cli_state, adc_state, "failed", exc)
 
     outcome = (
         ProfileRefreshOutcome.OK
@@ -240,6 +241,33 @@ def _refresh_one_auth(
     )
     return ProfileRefreshResult(
         profile.name, profile.universe_domain, cli_state, adc_state, reg_state, outcome
+    )
+
+
+def _refresh_one_registry(
+    store: ProfileStore,
+    runner: CommandRunner,
+    profile: Profile,
+    engine: ContainerEngine,
+    which: Callable[[str], str | None],
+) -> ProfileRefreshResult:
+    try:
+        reg_state = _refresh_profile_registry(
+            store,
+            runner,
+            profile,
+            DockerRefreshPolicy.ALL,
+            engine,
+            adc_only=False,
+            which=which,
+        )
+    except GcmError as exc:
+        return _failed_result(profile, "skipped", "skipped", "failed", exc)
+    outcome = (
+        ProfileRefreshOutcome.OK if reg_state == "authenticated" else ProfileRefreshOutcome.SKIPPED
+    )
+    return ProfileRefreshResult(
+        profile.name, profile.universe_domain, "skipped", "skipped", reg_state, outcome
     )
 
 
@@ -285,6 +313,7 @@ def refresh_all_auth(
             adc_only=adc_only,
             docker_policy=docker_policy,
             engine=resolved_engine,
+            which=which,
         )
         results.append(res)
         if fail_fast and res.outcome == ProfileRefreshOutcome.FAILED:
@@ -316,33 +345,7 @@ def refresh_all_registries(
     for idx, profile in enumerate(profiles, start=1):
         if on_profile_start is not None:
             on_profile_start(profile, idx, total)
-        try:
-            reg_state = _refresh_profile_registry(
-                store,
-                runner,
-                profile,
-                DockerRefreshPolicy.ALL,
-                resolved_engine,
-                adc_only=False,
-            )
-            outcome = (
-                ProfileRefreshOutcome.OK
-                if reg_state == "authenticated"
-                else ProfileRefreshOutcome.SKIPPED
-            )
-            res = ProfileRefreshResult(
-                profile.name, profile.universe_domain, "skipped", "skipped", reg_state, outcome
-            )
-        except GcmError as exc:
-            res = ProfileRefreshResult(
-                profile.name,
-                profile.universe_domain,
-                "skipped",
-                "skipped",
-                "failed",
-                ProfileRefreshOutcome.FAILED,
-                str(exc),
-            )
+        res = _refresh_one_registry(store, runner, profile, resolved_engine, which)
         results.append(res)
         if fail_fast and res.outcome == ProfileRefreshOutcome.FAILED:
             break

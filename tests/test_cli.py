@@ -693,3 +693,43 @@ def test_cli_batch_hostile_flag_combinations_fail_fast(
     assert rc == expected_rc
     assert "Error:" in capsys.readouterr().err
     assert runner.calls == []
+
+
+def test_cli_env_double_dash_rejects_flag_like_profile_hostile(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, _ = _make_env(tmp_path)
+    _seed_profile(store, "work", with_adc=True)
+    rc = main(["env", "--shell", "bash", "--", "--global"], store=store, adapter=adapter)
+    assert rc == 2
+    assert "Error:" in capsys.readouterr().err
+
+
+def test_cli_batch_docker_auth_all_failure_and_fail_fast(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, adapter, _ = _make_env(tmp_path, token_ok=False)
+    for name in ("alpha", "beta"):
+        store.upsert(
+            Profile(
+                name=name,
+                gcloud_config=f"gcm-{name}",
+                universe_domain="googleapis.com",
+                project_prefix="",
+                auth_mode=AuthMode.CLASSIC,
+                region="europe-west1",
+            )
+        )
+    rc_cont = main(["docker-auth", "--all", "--engine", "podman"], store=store, adapter=adapter)
+    assert rc_cont == 1
+    out_cont = capsys.readouterr().out
+    assert "alpha" in out_cont and "beta" in out_cont
+
+    rc_ff = main(
+        ["docker-auth", "--all", "--engine", "podman", "--fail-fast"],
+        store=store,
+        adapter=adapter,
+    )
+    assert rc_ff == 1
+    out_ff = capsys.readouterr().out
+    assert "alpha" in out_ff and "beta" not in out_ff
