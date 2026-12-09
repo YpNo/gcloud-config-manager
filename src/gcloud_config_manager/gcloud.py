@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import io
 import os
 import sqlite3
 from collections.abc import Mapping
@@ -19,6 +20,7 @@ from gcloud_config_manager.validation import (
     validate_gcloud_config_name,
     validate_profile,
     validate_project_id,
+    validate_safe_path,
     validate_wif_audience,
     validate_wif_login_config,
 )
@@ -268,67 +270,48 @@ class GcloudAdapter:
             return ProjectProbeStatus.PERMISSION_DENIED
         return ProjectProbeStatus.ERROR
 
-    def _existing_ini_keys(self, cfg_file: Path) -> set[str]:
-        if not cfg_file.is_file() or cfg_file.is_symlink():
-            return set()
+    def _load_config_parser(self, cfg_file: Path) -> configparser.ConfigParser:
         parser = configparser.ConfigParser(interpolation=None)
-        try:
-            parser.read_string(read_no_symlink(cfg_file))
-        except configparser.Error:
-            return set()
-        return {f"{sec}/{opt}" for sec in parser.sections() for opt in parser.options(sec)}
+        if cfg_file.is_file() and not cfg_file.is_symlink():
+            try:
+                parser.read_string(read_no_symlink(cfg_file))
+            except configparser.Error as exc:
+                raise GcloudError(f"Malformed gcloud config {cfg_file}: {exc}") from exc
+        return parser
 
-    def _sync_config_properties(
-        self,
-        profile: Profile,
-        existing_keys: set[str],
-        offline_env: dict[str, str],
-    ) -> None:
-        props: list[tuple[str, str]] = [("core/universe_domain", profile.universe_domain)]
+    def _sync_config_file(self, profile: Profile, cfg_file: Path) -> None:
+        """Persist profile properties into ``config_<name>`` atomically and offline."""
+        validate_safe_path(cfg_file, base=self.store.paths.gcloud_config_dir / "configurations")
+        parser = self._load_config_parser(cfg_file)
+        if not parser.has_section("core"):
+            parser.add_section("core")
+        parser.set("core", "universe_domain", profile.universe_domain)
         if profile.universe_domain != "googleapis.com":
-            props.append(("artifacts/allow_unrecognized_registry", "true"))
+            if not parser.has_section("artifacts"):
+                parser.add_section("artifacts")
+            parser.set("artifacts", "allow_unrecognized_registry", "True")
+
         optional_props = (
-            ("core/project", profile.project),
-            ("billing/quota_project", profile.quota_project),
-            ("core/account", profile.account),
-            ("compute/region", profile.region),
-            ("compute/zone", profile.zone),
-            ("auth/impersonate_service_account", profile.impersonate_service_account),
+            ("core", "project", profile.project),
+            ("billing", "quota_project", profile.quota_project),
+            ("core", "account", profile.account),
+            ("compute", "region", profile.region),
+            ("compute", "zone", profile.zone),
+            ("auth", "impersonate_service_account", profile.impersonate_service_account),
         )
-        for prop, val in optional_props:
+        for section, option, val in optional_props:
             if val:
-                props.append((prop, val))
-            elif prop in existing_keys or prop == "auth/impersonate_service_account":
-                self.runner.run(
-                    [
-                        "gcloud",
-                        "config",
-                        "unset",
-                        prop,
-                        "--configuration",
-                        profile.gcloud_config,
-                        "--quiet",
-                    ],
-                    env=offline_env,
-                )
-        for prop, val in props:
-            res = self.runner.run(
-                [
-                    "gcloud",
-                    "config",
-                    "set",
-                    prop,
-                    val,
-                    "--configuration",
-                    profile.gcloud_config,
-                    "--quiet",
-                ],
-                env=offline_env,
-            )
-            if res.returncode != 0:
-                raise GcloudError(
-                    f"Failed setting {prop} on {profile.gcloud_config!r}: {res.stderr}"
-                )
+                if not parser.has_section(section):
+                    parser.add_section(section)
+                parser.set(section, option, val)
+            elif parser.has_option(section, option):
+                parser.remove_option(section, option)
+                if not parser.options(section):
+                    parser.remove_section(section)
+
+        buf = io.StringIO()
+        parser.write(buf)
+        atomic_write_private(cfg_file, buf.getvalue())
 
     def ensure_named_config(self, profile: Profile) -> None:
         """Create (if absent) and populate the ``gcloud`` named configuration offline."""
@@ -338,9 +321,6 @@ class GcloudAdapter:
             / "configurations"
             / f"config_{profile.gcloud_config}"
         )
-        # Blank CLOUDSDK_CORE_ACCOUNT disables gcloud's live project-access check during
-        # `config set core/project`, keeping offline updates working on expired WIF tokens.
-        offline_env = scrubbed_gcloud_env(extra={"CLOUDSDK_CORE_ACCOUNT": ""})
         if not cfg_file.exists():
             res = self.runner.run(
                 [
@@ -357,7 +337,7 @@ class GcloudAdapter:
                 raise GcloudError(
                     f"Failed creating configuration {profile.gcloud_config!r}: {res.stderr}"
                 )
-        self._sync_config_properties(profile, self._existing_ini_keys(cfg_file), offline_env)
+        self._sync_config_file(profile, cfg_file)
 
     def activate_global(self, profile: Profile) -> None:
         """Explicitly update global ``active_config`` and global ADC."""

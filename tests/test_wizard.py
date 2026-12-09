@@ -316,26 +316,11 @@ def test_update_profile_updates_store_and_syncs_gcloud_config(tmp_path: Path) ->
     assert updated.impersonate_service_account == "tf@new-proj.s3ns.iam.gserviceaccount.com"
     assert updated.kubeconfig_isolated is True
     assert store.get("thp") == updated
-    assert [
-        "gcloud",
-        "config",
-        "set",
-        "core/project",
-        "s3ns:new-proj",
-        "--configuration",
-        "s3ns-thp",
-        "--quiet",
-    ] in runner.calls
-    assert [
-        "gcloud",
-        "config",
-        "set",
-        "compute/zone",
-        "u-france-east1-b",
-        "--configuration",
-        "s3ns-thp",
-        "--quiet",
-    ] in runner.calls
+    cfg_text = (store.paths.gcloud_config_dir / "configurations" / "config_s3ns-thp").read_text(
+        encoding="utf-8"
+    )
+    assert "project = s3ns:new-proj" in cfg_text
+    assert "zone = u-france-east1-b" in cfg_text
 
 
 def test_create_and_update_profile_registries_and_clear(tmp_path: Path) -> None:

@@ -259,16 +259,9 @@ def test_impersonate_service_account_in_adc_and_named_config(tmp_path: Path) -> 
     runner = FakeRunner()
     adapter = GcloudAdapter(store=store, runner=runner)
     adapter.ensure_named_config(p)
-    assert [
-        "gcloud",
-        "config",
-        "set",
-        "auth/impersonate_service_account",
-        sa,
-        "--configuration",
-        "s3ns-thp",
-        "--quiet",
-    ] in [c[0] for c in runner.calls]
+    cfg_file = store.paths.gcloud_config_dir / "configurations" / "config_s3ns-thp"
+    cfg_text = cfg_file.read_text(encoding="utf-8")
+    assert f"impersonate_service_account = {sa}" in cfg_text
 
     runner.calls.clear()
     adapter.login_adc_isolated(p)
@@ -288,29 +281,12 @@ def test_scrubbed_env_strips_registry_auth_and_sovereign_sets_unrecognized_regis
     runner = FakeRunner()
     adapter = GcloudAdapter(store=store, runner=runner)
     adapter.ensure_named_config(_s3ns_profile(tmp_path))
-    assert [
-        "gcloud",
-        "config",
-        "set",
-        "artifacts/allow_unrecognized_registry",
-        "true",
-        "--configuration",
-        "s3ns-thp",
-        "--quiet",
-    ] in [c[0] for c in runner.calls]
-    assert [
-        "gcloud",
-        "config",
-        "set",
-        "billing/quota_project",
-        "s3ns:thp-admin-tools",
-        "--configuration",
-        "s3ns-thp",
-        "--quiet",
-    ] in [c[0] for c in runner.calls]
-    # Config sets run offline with CLOUDSDK_CORE_ACCOUNT="" so expired WIF tokens don't block
-    set_calls = [c for c in runner.calls if c[0][:3] == ["gcloud", "config", "set"]]
-    assert set_calls and all(c[1].get("CLOUDSDK_CORE_ACCOUNT") == "" for c in set_calls)
+    cfg_file = store.paths.gcloud_config_dir / "configurations" / "config_s3ns-thp"
+    cfg_text = cfg_file.read_text(encoding="utf-8")
+    assert "allow_unrecognized_registry = True" in cfg_text
+    assert "quota_project = s3ns:thp-admin-tools" in cfg_text
+    assert "project = s3ns:thp-admin-tools" in cfg_text
+    assert stat.S_IMODE(cfg_file.stat().st_mode) == 0o600
 
 
 def test_ensure_named_config_unsets_cleared_properties_and_probes_project_access(
@@ -320,7 +296,8 @@ def test_ensure_named_config_unsets_cleared_properties_and_probes_project_access
     cfg_file = store.paths.gcloud_config_dir / "configurations" / "config_s3ns-thp"
     cfg_file.parent.mkdir(parents=True)
     cfg_file.write_text(
-        "[core]\nproject = s3ns:old\n[billing]\nquota_project = s3ns:old\n",
+        "[core]\ndisable_usage_reporting = True\nproject = s3ns:old\n"
+        "[billing]\nquota_project = s3ns:old\n",
         encoding="utf-8",
     )
     p = Profile(
@@ -334,25 +311,12 @@ def test_ensure_named_config_unsets_cleared_properties_and_probes_project_access
     runner = FakeRunner()
     adapter = GcloudAdapter(store=store, runner=runner)
     adapter.ensure_named_config(p)
-    argvs = [c[0] for c in runner.calls]
-    assert [
-        "gcloud",
-        "config",
-        "unset",
-        "core/project",
-        "--configuration",
-        "s3ns-thp",
-        "--quiet",
-    ] in argvs
-    assert [
-        "gcloud",
-        "config",
-        "unset",
-        "billing/quota_project",
-        "--configuration",
-        "s3ns-thp",
-        "--quiet",
-    ] in argvs
+    # No gcloud subprocess needed when config file already exists (100% offline!)
+    assert runner.calls == []
+    cfg_text = cfg_file.read_text(encoding="utf-8")
+    assert "disable_usage_reporting = True" in cfg_text
+    assert "project = s3ns:old" not in cfg_text
+    assert "quota_project" not in cfg_text
 
     probe_runner = FakeRunner(
         [
