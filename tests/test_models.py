@@ -142,9 +142,9 @@ def test_universe_presets_expose_explicit_registry_domains() -> None:
 
 
 def test_package_version_matches_installed_metadata() -> None:
-    """Package __version__ dynamically reflects installed package metadata (0.4.0)."""
+    """Package __version__ dynamically reflects installed package metadata (0.5.0)."""
     assert gcloud_config_manager.__version__ == metadata.version("gcloud-config-manager")
-    assert gcloud_config_manager.__version__ == "0.4.0"
+    assert gcloud_config_manager.__version__ == "0.5.0"
 
 
 def test_package_version_falls_back_when_package_not_found(
