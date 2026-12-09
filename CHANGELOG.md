@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-09
+
+### Added
+- `gcm doctor --live [--profile <name>]` to probe live CLI/ADC token validity (`DEVNULL`, zero token exposure) and default/quota project accessibility (`gcloud projects describe`), cleanly distinguishing `CLI_TOKEN_EXPIRED` / `ADC_TOKEN_EXPIRED` from `PROJECT_NOT_FOUND` / `PROJECT_INACCESSIBLE` / `QUOTA_PROJECT_NOT_FOUND`.
+- Offline `gcm doctor` checks for `CONFIG_DRIFT` (`profiles.toml` vs `config_<gcloud_config>`) and `PROJECT_PREFIX_MISMATCH` on sovereign universes.
+- `billing/quota_project` synchronization and automatic removal of cleared optional properties in `ensure_named_config`.
+
+### Fixed
+- Fixed `s3ns-qual` (`qs3nsapis.fr`) preset `project_prefix` from `"s3ns"` to `"q-s3ns"` and default region/zone from `u-france-east1`/`u-france-east1-c` to `u-france-east1q`/`u-france-east1q-b` (`gcm set` automatically heals stale preset prefixes).
+- Updated `ensure_named_config` to persist `config_<gcloud_config>` atomically (`0600`, preserving unmanaged INI sections), preventing `gcloud config set core/project` and `compute/region` from failing with `Refresh token has expired` or `No active account` when modifying profiles offline.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added

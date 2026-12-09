@@ -206,7 +206,9 @@ gcm status               # aligned overview of all profiles (includes project & 
 gcm status --live        # probes live CLI and ADC token validity
 gcm show s3ns-prod       # full profile details (zone, quota project, impersonation, etc.)
 gcm set s3ns-prod --project s3ns:new-proj --region u-france-east1 --zone u-france-east1-b
-gcm doctor               # checks split-brain, env shadowing, permissions, WIF JSONs
+gcm doctor               # offline checks: split-brain, shadowing, perms, drift, prefixes, WIF
+gcm doctor --live        # live checks: distinguishes CLI/ADC_TOKEN_EXPIRED vs PROJECT_NOT_FOUND
+gcm doctor --live --profile s3ns-prod  # scope live checks to a single profile
 gcm remove old-profile   # removes profile & isolated ADC (--delete-gcloud-config optional)
 ```
 

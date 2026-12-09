@@ -193,3 +193,99 @@ def test_run_doctor_checks_registry_auth_perms_split_brain_and_symlink_hostile(
     reg_file.symlink_to(real)
     sym_findings = run_doctor(store, environ={})
     assert "SYMLINK_CREDENTIAL" in {f.code for f in sym_findings}
+
+
+def test_run_doctor_live_distinguishes_token_expired_from_project_not_found(
+    tmp_path: Path,
+) -> None:
+    store, p = _seed_profile(tmp_path)
+    cfg_file = store.paths.gcloud_config_dir / "configurations" / f"config_{p.gcloud_config}"
+    cfg_file.parent.mkdir(parents=True, exist_ok=True)
+    cfg_file.write_text(
+        "[core]\nuniverse_domain = s3nsapis.fr\nproject = s3ns:other-proj\n",
+        encoding="utf-8",
+    )
+    adc_file = store.adc_file_for("thp")
+    adc_file.parent.mkdir(parents=True, exist_ok=True)
+    adc_file.write_text("{}", encoding="utf-8")
+    os.chmod(adc_file, 0o600)
+
+    # Offline CONFIG_DRIFT & PROJECT_PREFIX_MISMATCH
+    bad_prefix_profile = Profile(
+        name="thq",
+        gcloud_config="s3ns-thq",
+        universe_domain="qs3nsapis.fr",
+        project_prefix="q-s3ns",
+        auth_mode=AuthMode.WIF,
+        project="s3ns:wrong-prefix",
+        quota_project="q-s3ns:missing-quota",
+        wif_login_config=None,
+    )
+    store.upsert(bad_prefix_profile)
+
+    offline = run_doctor(store, environ={})
+    offline_codes = {f.code for f in offline}
+    assert "CONFIG_DRIFT" in offline_codes
+    assert "PROJECT_PREFIX_MISMATCH" in offline_codes
+
+    # Live Case 1: tokens valid, project missing -> PROJECT_NOT_FOUND (no TOKEN_EXPIRED)
+    class _ProjectNotFoundRunner:
+        def run(
+            self,
+            argv: Sequence[str],
+            *,
+            env: Mapping[str, str] | None = None,
+            timeout: float | None = 30.0,
+            capture_output: bool = True,
+            discard_stdout: bool = False,
+            input: str | None = None,
+        ) -> CommandResult:
+            del env, timeout, capture_output, discard_stdout, input
+            if "print-access-token" in argv:
+                return CommandResult(returncode=0, stdout="", stderr="")
+            if argv[:3] == ["gcloud", "projects", "describe"]:
+                return CommandResult(
+                    returncode=1,
+                    stdout="",
+                    stderr="The resource 'projects/s3ns:thp-admin-tools' was not found.",
+                )
+            return CommandResult(returncode=0)
+
+    live_not_found = run_doctor(
+        store,
+        environ={},
+        adapter=GcloudAdapter(store, runner=_ProjectNotFoundRunner()),
+        live=True,
+        profile_name="thp",
+    )
+    codes_nf = {f.code for f in live_not_found}
+    assert "PROJECT_NOT_FOUND" in codes_nf
+    assert "CLI_TOKEN_EXPIRED" not in codes_nf
+    assert "ADC_TOKEN_EXPIRED" not in codes_nf
+
+    # Live Case 2: CLI & ADC expired -> CLI/ADC_TOKEN_EXPIRED (no PROJECT_NOT_FOUND)
+    class _ExpiredRunner:
+        def run(
+            self,
+            argv: Sequence[str],
+            *,
+            env: Mapping[str, str] | None = None,
+            timeout: float | None = 30.0,
+            capture_output: bool = True,
+            discard_stdout: bool = False,
+            input: str | None = None,
+        ) -> CommandResult:
+            del argv, env, timeout, capture_output, discard_stdout, input
+            return CommandResult(returncode=1, stdout="", stderr="invalid_grant: expired")
+
+    live_expired = run_doctor(
+        store,
+        environ={},
+        adapter=GcloudAdapter(store, runner=_ExpiredRunner()),
+        live=True,
+        profile_name="thp",
+    )
+    codes_exp = {f.code for f in live_expired}
+    assert "CLI_TOKEN_EXPIRED" in codes_exp
+    assert "ADC_TOKEN_EXPIRED" in codes_exp
+    assert "PROJECT_NOT_FOUND" not in codes_exp

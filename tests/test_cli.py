@@ -100,7 +100,9 @@ def _seed_profile(store: ProfileStore, name: str = "work", *, with_adc: bool = T
     )
     store.upsert(profile)
     cfg_file = store.paths.gcloud_config_dir / "configurations" / f"config_{profile.gcloud_config}"
-    atomic_write_private(cfg_file, "[core]\nuniverse_domain = googleapis.com\n")
+    atomic_write_private(
+        cfg_file, f"[core]\nuniverse_domain = googleapis.com\nproject = {profile.project}\n"
+    )
     if with_adc:
         atomic_write_private(store.adc_file_for(name), '{"type": "authorized_user"}')
     return profile
@@ -733,3 +735,32 @@ def test_cli_batch_docker_auth_all_failure_and_fail_fast(
     assert rc_ff == 1
     out_ff = capsys.readouterr().out
     assert "alpha" in out_ff and "beta" not in out_ff
+
+
+def test_cli_doctor_live_and_profile_filter(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for var in (
+        "CLOUDSDK_CONFIG",
+        "CLOUDSDK_CORE_UNIVERSE_DOMAIN",
+        "CLOUDSDK_CORE_PROJECT",
+        "CLOUDSDK_CORE_ACCOUNT",
+        "GOOGLE_CLOUD_UNIVERSE_DOMAIN",
+        "GCM_PROFILE",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "REGISTRY_AUTH_FILE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    store, adapter, _ = _make_env(tmp_path, token_ok=True, fail_cmd="projects describe")
+    _seed_profile(store, "work", with_adc=True)
+    rc = main(["doctor", "--live", "--profile", "work"], store=store, adapter=adapter)
+    assert rc == 0
+    assert "PROJECT_CHECK_FAILED" in capsys.readouterr().out
+
+    store_exp, adapter_exp, _ = _make_env(tmp_path / "exp", token_ok=False)
+    _seed_profile(store_exp, "work", with_adc=True)
+    rc_exp = main(["doctor", "--live", "--profile", "work"], store=store_exp, adapter=adapter_exp)
+    assert rc_exp == 1
+    out_exp = capsys.readouterr().out
+    assert "CLI_TOKEN_EXPIRED" in out_exp
+    assert "ADC_TOKEN_EXPIRED" in out_exp
