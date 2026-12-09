@@ -279,7 +279,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_st.add_argument("--json", dest="json_output", action="store_true")
     p_st.add_argument("--live", action="store_true", help="Probe live token validity via gcloud")
 
-    sub.add_parser("doctor", help="Diagnose split-brain, shadowing, and permission issues")
+    p_doc = sub.add_parser("doctor", help="Diagnose split-brain, shadowing, and permission issues")
+    p_doc.add_argument(
+        "--live",
+        action="store_true",
+        help="Probe live CLI/ADC token validity and default/quota project accessibility",
+    )
+    p_doc.add_argument(
+        "--profile",
+        default=None,
+        help="Limit profile and live checks to a single managed profile",
+    )
     _add_ux_parsers(sub)
     return parser
 
@@ -481,8 +491,13 @@ def _handle_import(args: argparse.Namespace, store: ProfileStore) -> int:
     return 0
 
 
-def _handle_doctor(store: ProfileStore) -> int:
-    findings = run_doctor(store)
+def _handle_doctor(args: argparse.Namespace, store: ProfileStore, adapter: GcloudAdapter) -> int:
+    findings = run_doctor(
+        store,
+        adapter=adapter,
+        live=args.live,
+        profile_name=args.profile,
+    )
     if not findings:
         print("OK: no issues found.")
         return 0
@@ -557,7 +572,7 @@ def _dispatch(
             print(format_status_json(rows) if args.json_output else format_status_table(rows))
             return 0
         case "doctor":
-            return _handle_doctor(store)
+            return _handle_doctor(args, store, adapter)
         case "exec":
             return exec_in_profile(store, adapter.runner, args.profile, args.exec_command)
         case "completion":

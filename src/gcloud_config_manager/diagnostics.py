@@ -14,6 +14,7 @@ from pathlib import Path
 from gcloud_config_manager.errors import GcmError, WifConfigError
 from gcloud_config_manager.gcloud import (
     GcloudAdapter,
+    ProjectProbeStatus,
     read_active_global_config,
     read_cached_token_expiries,
     read_credential_accounts,
@@ -254,18 +255,144 @@ def _check_gcloud_config(store: ProfileStore, profile: Profile) -> list[DoctorFi
         ]
     parser = configparser.ConfigParser(interpolation=None)
     parser.read_string(read_no_symlink(cfg_file))
+    findings: list[DoctorFinding] = []
     cfg_ud = (
         parser.get("core", "universe_domain", fallback="googleapis.com").strip() or "googleapis.com"
     )
     if cfg_ud != profile.universe_domain:
-        return [
+        findings.append(
             DoctorFinding(
                 "error",
                 "UNIVERSE_MISMATCH",
                 f"{profile.name!r} expects {profile.universe_domain!r}, config has {cfg_ud!r}.",
             )
-        ]
-    return []
+        )
+    cfg_proj = parser.get("core", "project", fallback=None)
+    if profile.project and cfg_proj != profile.project:
+        findings.append(
+            DoctorFinding(
+                "warn",
+                "CONFIG_DRIFT",
+                f"{profile.name!r}: profiles.toml project {profile.project!r} != "
+                f"gcloud core/project {cfg_proj!r}; run 'gcm set {profile.name} "
+                f"--project {profile.project}'.",
+            )
+        )
+    cfg_quota = parser.get("billing", "quota_project", fallback=None)
+    if profile.quota_project and cfg_quota and cfg_quota != profile.quota_project:
+        findings.append(
+            DoctorFinding(
+                "warn",
+                "CONFIG_DRIFT",
+                f"{profile.name!r}: profiles.toml quota_project {profile.quota_project!r} != "
+                f"gcloud billing/quota_project {cfg_quota!r}.",
+            )
+        )
+    return findings
+
+
+def _check_project_prefix(profile: Profile) -> list[DoctorFinding]:
+    preset = find_preset_by_domain(profile.universe_domain)
+    expected_prefix = preset.project_prefix if preset is not None else profile.project_prefix
+    if not expected_prefix:
+        return []
+    prefix_token = f"{expected_prefix}:"
+    findings: list[DoctorFinding] = []
+    for label, value in (("project", profile.project), ("quota_project", profile.quota_project)):
+        if value and not value.startswith(prefix_token):
+            findings.append(
+                DoctorFinding(
+                    "warn",
+                    "PROJECT_PREFIX_MISMATCH",
+                    f"{profile.name!r}: {label} {value!r} does not start with "
+                    f"expected prefix {prefix_token!r}.",
+                )
+            )
+    return findings
+
+
+def _check_live_project(
+    adapter: GcloudAdapter,
+    profile: Profile,
+    project_id: str,
+    *,
+    is_quota: bool,
+) -> DoctorFinding | None:
+    status = adapter.probe_project_access(profile, project_id)
+    if status == ProjectProbeStatus.OK:
+        return None
+    label = "quota project" if is_quota else "default project"
+    flag = "quota-project" if is_quota else "project"
+    if status == ProjectProbeStatus.NOT_FOUND:
+        code = "QUOTA_PROJECT_NOT_FOUND" if is_quota else "PROJECT_NOT_FOUND"
+        return DoctorFinding(
+            "error",
+            code,
+            f"{profile.name!r}: {label} {project_id!r} was not found (CLI token is valid); "
+            f"run 'gcm set {profile.name} --{flag} <valid-project-id>'.",
+        )
+    if status == ProjectProbeStatus.PERMISSION_DENIED:
+        code = "QUOTA_PROJECT_INACCESSIBLE" if is_quota else "PROJECT_INACCESSIBLE"
+        return DoctorFinding(
+            "error",
+            code,
+            f"{profile.name!r}: {label} {project_id!r} is inaccessible "
+            "(permission denied; CLI token is valid).",
+        )
+    if status == ProjectProbeStatus.TOKEN_EXPIRED:
+        return DoctorFinding(
+            "error",
+            "CLI_TOKEN_EXPIRED",
+            f"{profile.name!r}: CLI token is expired or missing; run 'gauth {profile.name}'.",
+        )
+    return DoctorFinding(
+        "warn",
+        "PROJECT_CHECK_FAILED",
+        f"{profile.name!r}: could not verify {label} {project_id!r} (transient gcloud error).",
+    )
+
+
+def _check_live_profile(
+    store: ProfileStore,
+    adapter: GcloudAdapter,
+    profile: Profile,
+) -> list[DoctorFinding]:
+    findings: list[DoctorFinding] = []
+    cli_valid = adapter.is_cli_token_valid(profile)
+    adc_valid = adapter.is_adc_token_valid(profile, store.adc_file_for(profile.name))
+    if not cli_valid:
+        findings.append(
+            DoctorFinding(
+                "error",
+                "CLI_TOKEN_EXPIRED",
+                f"{profile.name!r}: CLI token is expired or missing; run 'gauth {profile.name}'.",
+            )
+        )
+    if not adc_valid:
+        findings.append(
+            DoctorFinding(
+                "error",
+                "ADC_TOKEN_EXPIRED",
+                f"{profile.name!r}: isolated ADC token is expired or missing; "
+                f"run 'gauth {profile.name}'.",
+            )
+        )
+    if cli_valid:
+        if profile.project and (
+            proj_finding := _check_live_project(adapter, profile, profile.project, is_quota=False)
+        ):
+            findings.append(proj_finding)
+        if (
+            profile.quota_project
+            and profile.quota_project != profile.project
+            and (
+                quota_finding := _check_live_project(
+                    adapter, profile, profile.quota_project, is_quota=True
+                )
+            )
+        ):
+            findings.append(quota_finding)
+    return findings
 
 
 def _check_wif_config(profile: Profile) -> list[DoctorFinding]:
@@ -304,6 +431,7 @@ def _check_profile_findings(store: ProfileStore, profile: Profile) -> list[Docto
     ):
         findings.append(reg_perm)
     findings.extend(_check_gcloud_config(store, profile))
+    findings.extend(_check_project_prefix(profile))
     findings.extend(_check_wif_config(profile))
     return findings
 
@@ -312,15 +440,25 @@ def run_doctor(
     store: ProfileStore,
     *,
     environ: Mapping[str, str] | None = None,
+    adapter: GcloudAdapter | None = None,
+    live: bool = False,
+    profile_name: str | None = None,
 ) -> list[DoctorFinding]:
-    """Run all configuration, split-brain, shadowing, and permission checks."""
+    """Run configuration, split-brain, permission, and optional live token/project checks."""
     env = environ if environ is not None else os.environ
     profiles = store.load()
+    target_profiles: Mapping[str, Profile] = (
+        {profile_name: store.get(profile_name)} if profile_name is not None else profiles
+    )
     findings = _check_env_findings(store, profiles, env)
     if perm := _check_file_mode(store.paths.profiles_file, 0o600, "profiles.toml"):
         findings.append(perm)
-    for profile in profiles.values():
+    resolved_adapter = (adapter or GcloudAdapter(store)) if live else None
+    for name in sorted(target_profiles):
+        profile = target_profiles[name]
         findings.extend(_check_profile_findings(store, profile))
+        if live and resolved_adapter is not None:
+            findings.extend(_check_live_profile(store, resolved_adapter, profile))
     return findings
 
 
