@@ -8,6 +8,12 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from gcloud_config_manager.batch import (
+    DockerRefreshPolicy,
+    format_batch_report,
+    refresh_all_auth,
+    refresh_all_registries,
+)
 from gcloud_config_manager.completion import pick_profile, read_dir_profile, render_completion
 from gcloud_config_manager.diagnostics import (
     collect_status,
@@ -157,22 +163,49 @@ def _add_ux_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
 
 
+def _add_batch_filter_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--all",
+        dest="all_profiles",
+        action="store_true",
+        help="Refresh all managed profiles (sorted by name)",
+    )
+    parser.add_argument(
+        "--universe",
+        default=None,
+        help="Filter --all by universe preset or domain (e.g. s3ns, s3nsapis.fr)",
+    )
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=None,
+        help="Exclude a profile when using --all (repeatable)",
+    )
+    parser.add_argument(
+        "--fail-fast",
+        action="store_true",
+        help="Stop immediately on the first failing profile when using --all",
+    )
+
+
 def _add_auth_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     p_auth = sub.add_parser("auth", help="Authenticate CLI and isolated ADC for a profile")
-    p_auth.add_argument("profile", help="Managed profile name")
+    p_auth.add_argument("profile", nargs="?", default=None, help="Managed profile name")
+    _add_batch_filter_args(p_auth)
     p_auth.add_argument("--force", action="store_true", help="Force re-authentication")
     p_auth.add_argument("--cli-only", action="store_true", help="Authenticate CLI only")
     p_auth.add_argument("--adc-only", action="store_true", help="Authenticate ADC only")
     p_auth.add_argument(
         "--docker",
-        action="store_true",
-        help="Also authenticate Podman/Docker against Artifact Registry",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Refresh Artifact Registry (on --all: defaults to profiles with existing auth file)",
     )
     p_auth.add_argument(
         "--engine",
         choices=[e.value for e in ContainerEngine],
-        default=ContainerEngine.AUTO.value,
-        help="Container engine when --docker is passed (default: auto)",
+        default=None,
+        help="Container engine when refreshing Artifact Registry (default: auto)",
     )
     p_auth.add_argument(
         "--registry",
@@ -191,7 +224,8 @@ def _add_auth_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
     p_docker = sub.add_parser(
         "docker-auth", help="Authenticate Podman and/or Docker against Artifact Registry"
     )
-    p_docker.add_argument("profile", help="Managed profile name")
+    p_docker.add_argument("profile", nargs="?", default=None, help="Managed profile name")
+    _add_batch_filter_args(p_docker)
     p_docker.add_argument(
         "--engine",
         choices=[e.value for e in ContainerEngine],
@@ -327,9 +361,44 @@ def _print_registry_result(
         print(f"Hint: run 'gsw {profile.name}' to export REGISTRY_AUTH_FILE in this shell.")
 
 
+def _validate_batch_target(args: argparse.Namespace) -> None:
+    if args.all_profiles and args.profile is not None:
+        raise ValidationError("Cannot specify both a profile name and --all")
+    if not args.all_profiles and args.profile is None:
+        raise ValidationError("Specify a profile name or pass --all")
+    if not args.all_profiles and (args.universe is not None or args.exclude or args.fail_fast):
+        raise ValidationError("--universe, --exclude, and --fail-fast require --all")
+    if args.all_profiles and args.global_mode:
+        raise ValidationError(
+            "Cannot combine --all with --global (isolated per-profile auth required)"
+        )
+    if args.all_profiles and args.registries:
+        raise ValidationError("Cannot combine --all with --registry")
+
+
+def _print_batch_progress(profile: Profile, idx: int, total: int) -> None:
+    print(
+        f"[{idx}/{total}] Refreshing profile {profile.name!r} ({profile.universe_domain})...",
+        file=sys.stderr,
+    )
+
+
 def _handle_docker_auth(
     args: argparse.Namespace, store: ProfileStore, adapter: GcloudAdapter
 ) -> int:
+    _validate_batch_target(args)
+    if args.all_profiles:
+        report = refresh_all_registries(
+            store,
+            adapter.runner,
+            engine=ContainerEngine(args.engine),
+            universe=args.universe,
+            exclude=tuple(args.exclude or ()),
+            fail_fast=args.fail_fast,
+            on_profile_start=_print_batch_progress,
+        )
+        print(format_batch_report(report, include_auth_cols=False))
+        return 1 if report.has_failures else 0
     profile = store.get(args.profile)
     result = authenticate_registry(
         store,
@@ -344,7 +413,35 @@ def _handle_docker_auth(
 
 
 def _handle_auth(args: argparse.Namespace, store: ProfileStore, adapter: GcloudAdapter) -> int:
-    if args.adc_only and args.docker:
+    _validate_batch_target(args)
+    if args.docker is False and args.engine is not None:
+        raise ValidationError("Cannot combine --engine with --no-docker")
+    engine = ContainerEngine(args.engine) if args.engine is not None else ContainerEngine.AUTO
+    if args.all_profiles:
+        policy = (
+            DockerRefreshPolicy.ALL
+            if args.docker is True
+            else (
+                DockerRefreshPolicy.NONE if args.docker is False else DockerRefreshPolicy.EXISTING
+            )
+        )
+        report = refresh_all_auth(
+            store,
+            adapter,
+            force=args.force,
+            cli_only=args.cli_only,
+            adc_only=args.adc_only,
+            docker_policy=policy,
+            engine=engine,
+            universe=args.universe,
+            exclude=tuple(args.exclude or ()),
+            fail_fast=args.fail_fast,
+            on_profile_start=_print_batch_progress,
+        )
+        print(format_batch_report(report, include_auth_cols=True))
+        return 1 if report.has_failures else 0
+
+    if args.adc_only and args.docker is True:
         raise AuthError("Cannot combine --adc-only and --docker (CLI token required)")
     profile = store.get(args.profile)
     cli_did, adc_did = adapter.authenticate(
@@ -353,12 +450,12 @@ def _handle_auth(args: argparse.Namespace, store: ProfileStore, adapter: GcloudA
     cli_state = "authenticated" if cli_did else ("skipped" if args.adc_only else "cached/valid")
     adc_state = "authenticated" if adc_did else ("skipped" if args.cli_only else "cached/valid")
     print(f"Profile {profile.name!r}: CLI={cli_state}, ADC={adc_state}")
-    if args.docker:
+    if args.docker is True:
         result = authenticate_registry(
             store,
             adapter.runner,
             profile,
-            engine=ContainerEngine(args.engine),
+            engine=engine,
             registries=tuple(args.registries or ()),
             global_mode=args.global_mode,
         )
