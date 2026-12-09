@@ -30,9 +30,9 @@ Working across multiple Google Cloud organizations and sovereign universes with 
 - **Onboarding wizard (`gcm create`)**: Guided setup for Public GCP, S3NS, S3NS Qualification, GCD Berlin, or custom universes — enforces WIF on sovereign clouds, validates or generates WIF `login-config` JSONs, configures `gcloud` named configs, and saves clean metadata to `~/.config/gcm/profiles.toml`.
 - **One-command migration (`gcm import`)**: Imports your existing `~/.config/gcloud/configurations/config_*` and `*_default_credentials.json` files non-destructively.
 - **Per-shell switching (`gsw <profile>`)**: Isolates `gcloud` (`CLOUDSDK_ACTIVE_CONFIG_NAME`), `GOOGLE_APPLICATION_CREDENTIALS` (fail-closed per profile), `GOOGLE_CLOUD_UNIVERSE_DOMAIN`, and billing overrides in your current shell — with an explicit `--global` flag when you also want to update IDE/GUI defaults.
-- **Smart re-authentication (`gauth <profile>`)**: Probes CLI and ADC token liveness first (`DEVNULL`, zero token leakage) and only opens the browser for expired flows, aborting safely on failure.
+- **Smart re-authentication (`gauth <profile>`, `gauth --all`)**: Probes CLI and ADC token liveness first (`DEVNULL`, zero token leakage) and only opens the browser for expired flows, supporting single-profile or filtered multi-profile batch refresh (`--universe`, `--exclude`, `--fail-fast`).
 - **Multi-universe Artifact Registry auth (`gcm docker-auth`, `gauth --docker`)**: Authenticates Podman (isolated per-profile `REGISTRY_AUTH_FILE` via `--password-stdin`) and Docker (`gcloud auth configure-docker` with sovereign `allow_unrecognized_registry`) across Public GCP, S3NS, S3NS Qual, and GCD Berlin without clobbering tokens across organizations sharing the same registry host.
-- **Visibility & diagnostics (`gcm status`, `gcm doctor`)**: Live token status table, cached access-token expiry, split-brain detection, `CLOUDSDK_CORE_*` shadowing alerts, and file permission audits.
+- **Visibility & diagnostics (`gcm status`, `gcm doctor --live`)**: Live token status table, cached access-token expiry, live probes distinguishing `CLI_TOKEN_EXPIRED` / `ADC_TOKEN_EXPIRED` from `PROJECT_NOT_FOUND` / `QUOTA_PROJECT_NOT_FOUND` (zero tokens printed), split-brain detection, `CONFIG_DRIFT` / `PROJECT_PREFIX_MISMATCH` checks, `CLOUDSDK_CORE_*` shadowing alerts, and file permission audits.
 
 ---
 
@@ -45,7 +45,7 @@ Working across multiple Google Cloud organizations and sovereign universes with 
 | **Hybrid isolation** (`CLOUDSDK_ACTIVE_CONFIG_NAME` + per-profile `CLOUDSDK_CONFIG` only for ADC) | Eliminates `application_default_credentials.json` collisions while preserving cross-config `gcloud` flags like `--configuration s3ns-io` (e.g., IAP tunnels). | Full per-profile `CLOUDSDK_CONFIG` directories (breaks `--configuration` across profiles). |
 | **Fail-closed `GOOGLE_APPLICATION_CREDENTIALS`** | Always points to `~/.config/gcloud/adc-profiles/<profile>/application_default_credentials.json` so SDKs never silently fall back to another org's global ADC. | Unsetting `GOOGLE_APPLICATION_CREDENTIALS` when missing (causes silent cross-org fallback). |
 | **Atomic copy (`0600`) for `--global`** | Keeps each profile's isolated ADC safe even if a tool runs `gcloud auth application-default login` outside `gcm`. | Symlinking global ADC to a profile (allows external overwrites). |
-| **Explicit `(universe_domain, project_prefix)` pairs** | Never derives prefix from domain (e.g., `qs3nsapis.fr` → `s3ns:`, `apis-berlin-build0.goog` → `eu0:`). | String-stem heuristics (break on non-matching stems). |
+| **Explicit `(universe_domain, project_prefix)` pairs** | Never derives prefix from domain (e.g., `qs3nsapis.fr` → `q-s3ns:`, `apis-berlin-build0.goog` → `eu0:`). | String-stem heuristics (break on non-matching stems). |
 | **Python 3.12+ stdlib only** | `<30ms` startup on every `gsw` switch and **0 third-party runtime CVEs**. | Heavy TUI/CLI frameworks (`rich`, `typer`, `questionary`). |
 
 ### Module Layout
@@ -205,7 +205,7 @@ gcm docker-auth --all                                               # refreshes 
 gcm status               # aligned overview of all profiles (includes project & region)
 gcm status --live        # probes live CLI and ADC token validity
 gcm show s3ns-prod       # full profile details (zone, quota project, impersonation, etc.)
-gcm set s3ns-prod --project s3ns:new-proj --region u-france-east1 --zone u-france-east1-b
+gcm set s3ns-prod --project s3ns:new-proj --quota-project s3ns:new-proj --region u-france-east1 --zone u-france-east1-b  # 100% offline atomic INI sync (works even on expired WIF tokens; pass '' to clear a field)
 gcm doctor               # offline checks: split-brain, shadowing, perms, drift, prefixes, WIF
 gcm doctor --live        # live checks: distinguishes CLI/ADC_TOKEN_EXPIRED vs PROJECT_NOT_FOUND
 gcm doctor --live --profile s3ns-prod  # scope live checks to a single profile
