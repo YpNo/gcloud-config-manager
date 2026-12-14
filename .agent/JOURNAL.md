@@ -91,3 +91,10 @@ verified: tree ad73d1d4f34f77e0d9bbd7b97bfeccad4ab1e5a4e93238da7ba680782689c545 
 - Open: push `feat/v0.5-live-doctor`, open PR, merge to `main`, reinstall local tool, and tag `v0.5.0` once `ci.yml` is green.
 - Next: `git push -u origin feat/v0.5-live-doctor` and `gh pr create`.
 verified: tree 4fed4f2a8b00af69dd3b1e5c3f9e24c9dccd5489b56a8d79edcbff0ea2e7f93c · uv lock --check && uv sync --locked --offline && uv run ruff format --check . && uv run ruff check . && uv run mypy . && uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85
+
+## 2026-12-14 — Small: add `gcm -V`/`--version` and polish onboarding README
+- Changed: added `-V`/`--version` to `_build_parser()` in `src/gcloud_config_manager/cli.py` using `__version__`; added parametrized `test_cli_version_flag_outputs_package_version` in `tests/test_cli.py`; verified and polished `README.md` (`gcm --version` verify step, `setopt PROMPT_SUBST` for zsh prompt, custom sovereign universe `--web-domain` example).
+- Why: expose installed package version on CLI and ensure smooth onboarding for new users.
+- Proof: `uv run ruff format --check .` (exit 0, 39 files), `uv run ruff check .` (exit 0), `uv run mypy .` (exit 0, 29 source files), `uv run pytest tests/test_cli.py -k version -q` (exit 0, 2 passed), `uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85` (exit 0, 193 passed, 93.91% coverage), `uv run gcm --version` (`gcm 0.5.2`); `challenger` verdict `SOUND` (1 MINOR folded).
+- Open: run `/cobot:security-sweep` as planned, then push `feat/cli-version-and-docs` and open PR.
+- Next: `/cobot:security-sweep`.

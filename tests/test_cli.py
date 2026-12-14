@@ -764,3 +764,15 @@ def test_cli_doctor_live_and_profile_filter(
     out_exp = capsys.readouterr().out
     assert "CLI_TOKEN_EXPIRED" in out_exp
     assert "ADC_TOKEN_EXPIRED" in out_exp
+
+
+@pytest.mark.parametrize("flag", ["-V", "--version"])
+def test_cli_version_flag_outputs_package_version(
+    flag: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from gcloud_config_manager import __version__
+
+    with pytest.raises(SystemExit) as exc_info:
+        main([flag])
+    assert exc_info.value.code == 0
+    assert capsys.readouterr().out.strip() == f"gcm {__version__}"
