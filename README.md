@@ -82,6 +82,12 @@ cd gcloud-config-manager
 uv tool install .
 ```
 
+Verify the installation:
+
+```bash
+gcm --version
+```
+
 ### Shell Integration
 
 Add one line **at the end** of your shell startup file (`~/.zshrc` after Oh My Zsh, or `~/.bashrc`):
@@ -98,9 +104,14 @@ For **Fish** (`~/.config/fish/config.fish`):
 gcm shell-init fish | source
 ```
 
-Optional prompt integration (displays `[gcm:<profile>]`):
+Optional prompt integration (displays `[gcm:<profile>]`, or `[gcm:<profile>!]` when expired):
 
 ```bash
+# bash
+PS1='$(gcm_prompt_info) '"$PS1"
+
+# zsh (requires PROMPT_SUBST)
+setopt PROMPT_SUBST
 PS1='$(gcm_prompt_info) '"$PS1"
 ```
 
@@ -147,6 +158,11 @@ gcm create --name work --universe gcp --auth-mode classic --project my-gcp-proje
 gcm create --name s3ns-prod --universe s3ns \
   --wif-login-config ~/.config/gcloud/wif-login-s3ns.json \
   --project s3ns:my-project --quota-project s3ns:my-project
+
+# Custom sovereign universe (explicit domain, prefix, and optional web console domain)
+gcm create --name custom-env --universe-domain api.custom.example.org \
+  --project-prefix cust --web-domain console.custom.example.org \
+  --wif-login-config ~/.config/gcloud/wif-login-custom.json --project cust:my-project
 ```
 
 ### 3. Daily Switching, Execution & Smart Authentication

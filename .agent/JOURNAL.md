@@ -91,3 +91,17 @@ verified: tree ad73d1d4f34f77e0d9bbd7b97bfeccad4ab1e5a4e93238da7ba680782689c545 
 - Open: push `feat/v0.5-live-doctor`, open PR, merge to `main`, reinstall local tool, and tag `v0.5.0` once `ci.yml` is green.
 - Next: `git push -u origin feat/v0.5-live-doctor` and `gh pr create`.
 verified: tree 4fed4f2a8b00af69dd3b1e5c3f9e24c9dccd5489b56a8d79edcbff0ea2e7f93c · uv lock --check && uv sync --locked --offline && uv run ruff format --check . && uv run ruff check . && uv run mypy . && uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85
+
+## 2026-12-14 — Small: add `gcm -V`/`--version` and polish onboarding README
+- Changed: added `-V`/`--version` to `_build_parser()` in `src/gcloud_config_manager/cli.py` using `__version__`; added parametrized `test_cli_version_flag_outputs_package_version` in `tests/test_cli.py`; verified and polished `README.md` (`gcm --version` verify step, `setopt PROMPT_SUBST` for zsh prompt, custom sovereign universe `--web-domain` example).
+- Why: expose installed package version on CLI and ensure smooth onboarding for new users.
+- Proof: `uv run ruff format --check .` (exit 0, 39 files), `uv run ruff check .` (exit 0), `uv run mypy .` (exit 0, 29 source files), `uv run pytest tests/test_cli.py -k version -q` (exit 0, 2 passed), `uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85` (exit 0, 193 passed, 93.91% coverage), `uv run gcm --version` (`gcm 0.5.2`); `challenger` verdict `SOUND` (1 MINOR folded).
+- Open: run `/cobot:security-sweep` as planned, then push `feat/cli-version-and-docs` and open PR.
+- Next: `/cobot:security-sweep`.
+
+## 2026-12-14 — Release v0.6.0: handle `MALFORMED_GCLOUD_CONFIG` in `doctor` and bump `0.6.0`
+- Changed: caught `configparser.Error` in `diagnostics.py:_check_gcloud_config` returning `DoctorFinding("error", "MALFORMED_GCLOUD_CONFIG", ...)` (resolving `CORE-HAZ-07` from `/cobot:security-sweep`); added `test_run_doctor_reports_malformed_gcloud_config_without_crashing` (`tests/test_diagnostics.py`); bumped `pyproject.toml`, `uv.lock`, `tests/test_models.py`, and `CHANGELOG.md` to `0.6.0`.
+- Why: complete `v0.6.0` cleanly with the security-sweep robustness fix and `--version` support.
+- Proof: `uv lock --check && uv sync --locked --offline` (exit 0, `gcloud-config-manager==0.6.0`), `uv run ruff format --check .` (exit 0, 39 files), `uv run ruff check .` (exit 0), `uv run mypy .` (exit 0, 29 source files), `uv run pytest --cov=gcloud_config_manager --cov-report=term-missing --cov-fail-under=85` (exit 0, 194 passed, 93.91% coverage), `uv run gcm --version` (`gcm 0.6.0`).
+- Open: push `feat/cli-version-and-docs`, open PR, merge to `main`, tag `v0.6.0` once `ci.yml` is green, and reinstall local `gcm`.
+- Next: `git push -u origin feat/cli-version-and-docs` and `gh pr create`.

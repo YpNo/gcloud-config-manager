@@ -8,6 +8,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from gcloud_config_manager import __version__
 from gcloud_config_manager.batch import (
     DockerRefreshPolicy,
     format_batch_report,
@@ -260,6 +261,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gcm",
         description="Multi-account and multi-organization gcloud configuration manager.",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
