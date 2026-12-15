@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14
+
+### Added
+- `-V` / `--version` CLI flag on `gcm` reporting the installed package version.
+
+### Fixed
+- `gcm doctor` now catches `configparser.Error` on malformed `config_<gcloud_config>` files and reports `MALFORMED_GCLOUD_CONFIG` instead of crashing.
+- Polished `README.md` onboarding instructions (`gcm --version` verification, `setopt PROMPT_SUBST` for zsh prompt, custom sovereign universe example).
+
 ## [0.5.2] - 2026-12-10
 
 ### Removed

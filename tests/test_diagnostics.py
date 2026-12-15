@@ -289,3 +289,13 @@ def test_run_doctor_live_distinguishes_token_expired_from_project_not_found(
     assert "CLI_TOKEN_EXPIRED" in codes_exp
     assert "ADC_TOKEN_EXPIRED" in codes_exp
     assert "PROJECT_NOT_FOUND" not in codes_exp
+
+
+def test_run_doctor_reports_malformed_gcloud_config_without_crashing(tmp_path: Path) -> None:
+    store, p = _seed_profile(tmp_path)
+    cfg_file = store.paths.gcloud_config_dir / "configurations" / f"config_{p.gcloud_config}"
+    cfg_file.parent.mkdir(parents=True, exist_ok=True)
+    cfg_file.write_text("not-an-ini-section\n", encoding="utf-8")
+
+    findings = run_doctor(store, environ={})
+    assert any(f.severity == "error" and f.code == "MALFORMED_GCLOUD_CONFIG" for f in findings)

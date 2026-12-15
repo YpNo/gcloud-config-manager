@@ -255,7 +255,16 @@ def _check_gcloud_config(store: ProfileStore, profile: Profile) -> list[DoctorFi
             )
         ]
     parser = configparser.ConfigParser(interpolation=None)
-    parser.read_string(read_no_symlink(cfg_file))
+    try:
+        parser.read_string(read_no_symlink(cfg_file))
+    except configparser.Error as exc:
+        return [
+            DoctorFinding(
+                "error",
+                "MALFORMED_GCLOUD_CONFIG",
+                f"gcloud config {cfg_file} is malformed for {profile.name!r}: {exc}",
+            )
+        ]
     findings: list[DoctorFinding] = []
     cfg_ud = (
         parser.get("core", "universe_domain", fallback="googleapis.com").strip() or "googleapis.com"
