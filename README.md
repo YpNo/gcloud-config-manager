@@ -13,6 +13,10 @@
 
 `gcm` is a fast, zero-dependency CLI and shell companion (`zsh`, `bash`, `fish`) for engineers juggling **multiple Google Cloud accounts, organizations, and sovereign universes** — including **Public GCP** (`googleapis.com`), **S3NS / Cloud de Confiance** (`s3nsapis.fr`), and custom sovereign universes.
 
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="gcm terminal demo showing status, gsw, gauth --all, docker-auth, exec, and doctor --live" width="800" />
+</p>
+
 ---
 
 ## Overview
